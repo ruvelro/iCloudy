@@ -47,7 +47,11 @@ guard status == errSecSuccess, let items = found as? [[String: Any]] else {
     print("No se pudo consultar el Llavero (\(status))."); exit(1)
 }
 
+// The classic Keychain access lists have no replacement: the modern API decides access by team identifier, which
+// needs an Apple developer account (docs/OAUTH.md explains why iCloudy cannot use it). Marking these helpers as
+// deprecated for the same version silences the warning inside them without hiding it anywhere else.
 /// The path each trusted application entry points at, so an entry is never added twice.
+@available(macOS, deprecated: 10.10, message: "Las listas de acceso del Llavero clásico no tienen equivalente moderno.")
 func paths(of applications: CFArray?) -> [String]? {
     guard let applications = applications as? [SecTrustedApplication] else { return nil }
     return applications.compactMap { application in
@@ -57,48 +61,53 @@ func paths(of applications: CFArray?) -> [String]? {
     }
 }
 
-var repaired = 0, alreadyFine = 0, failures = 0
-for item in items.sorted(by: { ($0[kSecAttrAccount as String] as? String ?? "") < ($1[kSecAttrAccount as String] as? String ?? "") }) {
-    let account = item[kSecAttrAccount as String] as? String ?? "(sin nombre)"
-    guard let reference = item[kSecValueRef as String] else { continue }
-    let keychainItem = reference as! SecKeychainItem
-    var access: SecAccess?
-    guard SecKeychainItemCopyAccess(keychainItem, &access) == errSecSuccess, let access else {
-        print("x \(account): no se pudo leer su lista de acceso."); failures += 1; continue
-    }
-    var list: CFArray?
-    guard SecAccessCopyACLList(access, &list) == errSecSuccess, let acls = list as? [SecACL] else {
-        print("x \(account): no se pudo leer su lista de acceso."); failures += 1; continue
-    }
-    var missing: [String] = []
-    for acl in acls {
-        var applications: CFArray?, description: CFString?
-        var prompt = SecKeychainPromptSelector()
-        guard SecACLCopyContents(acl, &applications, &description, &prompt) == errSecSuccess else { continue }
-        // Only the list that grants decryption decides whether the app can read and rewrite the credential.
-        let authorizations = (SecACLCopyAuthorizations(acl) as? [String]) ?? []
-        guard authorizations.contains(kSecACLAuthorizationDecrypt as String) else { continue }
-        // A list with no application restriction already lets iCloudy in; leaving it alone keeps it no wider.
-        guard let current = paths(of: applications) else { continue }
-        let absent = bundles.filter { !current.contains($0) }
-        guard !absent.isEmpty else { continue }
-        missing.append(contentsOf: absent)
-        guard !checkOnly else { continue }
-        var trusted = (applications as? [SecTrustedApplication]) ?? []
-        for path in absent {
-            var application: SecTrustedApplication?
-            guard SecTrustedApplicationCreateFromPath(path, &application) == errSecSuccess, let application else { continue }
-            trusted.append(application)
+@available(macOS, deprecated: 10.10, message: "Las listas de acceso del Llavero clásico no tienen equivalente moderno.")
+func repair(_ items: [[String: Any]]) -> (repaired: Int, alreadyFine: Int, failures: Int) {
+    var repaired = 0, alreadyFine = 0, failures = 0
+    for item in items.sorted(by: { ($0[kSecAttrAccount as String] as? String ?? "") < ($1[kSecAttrAccount as String] as? String ?? "") }) {
+        let account = item[kSecAttrAccount as String] as? String ?? "(sin nombre)"
+        guard let reference = item[kSecValueRef as String] else { continue }
+        let keychainItem = reference as! SecKeychainItem
+        var access: SecAccess?
+        guard SecKeychainItemCopyAccess(keychainItem, &access) == errSecSuccess, let access else {
+            print("x \(account): no se pudo leer su lista de acceso."); failures += 1; continue
         }
-        _ = SecACLSetContents(acl, trusted as CFArray, description ?? ("" as CFString), prompt)
+        var list: CFArray?
+        guard SecAccessCopyACLList(access, &list) == errSecSuccess, let acls = list as? [SecACL] else {
+            print("x \(account): no se pudo leer su lista de acceso."); failures += 1; continue
+        }
+        var missing: [String] = []
+        for acl in acls {
+            var applications: CFArray?, description: CFString?
+            var prompt = SecKeychainPromptSelector()
+            guard SecACLCopyContents(acl, &applications, &description, &prompt) == errSecSuccess else { continue }
+            // Only the list that grants decryption decides whether the app can read and rewrite the credential.
+            let authorizations = (SecACLCopyAuthorizations(acl) as? [String]) ?? []
+            guard authorizations.contains(kSecACLAuthorizationDecrypt as String) else { continue }
+            // A list with no application restriction already lets iCloudy in; leaving it alone keeps it no wider.
+            guard let current = paths(of: applications) else { continue }
+            let absent = bundles.filter { !current.contains($0) }
+            guard !absent.isEmpty else { continue }
+            missing.append(contentsOf: absent)
+            guard !checkOnly else { continue }
+            var trusted = (applications as? [SecTrustedApplication]) ?? []
+            for path in absent {
+                var application: SecTrustedApplication?
+                guard SecTrustedApplicationCreateFromPath(path, &application) == errSecSuccess, let application else { continue }
+                trusted.append(application)
+            }
+            _ = SecACLSetContents(acl, trusted as CFArray, description ?? ("" as CFString), prompt)
+        }
+        if missing.isEmpty { print("ok \(account): ya autorizado."); alreadyFine += 1; continue }
+        if checkOnly { print(".. \(account): faltan \(missing.count) paquete(s); preguntará al abrir la app."); repaired += 1; continue }
+        let written = SecKeychainItemSetAccess(keychainItem, access)
+        if written == errSecSuccess { print("ok \(account): autorizado."); repaired += 1 }
+        else { print("x \(account): no se pudo guardar la lista de acceso (\(written))."); failures += 1 }
     }
-    if missing.isEmpty { print("ok \(account): ya autorizado."); alreadyFine += 1; continue }
-    if checkOnly { print(".. \(account): faltan \(missing.count) paquete(s); preguntará al abrir la app."); repaired += 1; continue }
-    let written = SecKeychainItemSetAccess(keychainItem, access)
-    if written == errSecSuccess { print("ok \(account): autorizado."); repaired += 1 }
-    else { print("x \(account): no se pudo guardar la lista de acceso (\(written))."); failures += 1 }
+    return (repaired, alreadyFine, failures)
 }
 
+let (repaired, alreadyFine, failures) = repair(items)
 print("")
 if checkOnly { print("Pendientes: \(repaired). Correctos: \(alreadyFine). Errores: \(failures).") }
 else { print("Reparados: \(repaired). Ya correctos: \(alreadyFine). Errores: \(failures).") }
