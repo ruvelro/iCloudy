@@ -15,6 +15,8 @@ proveedor por proveedor. 305 pruebas, todas en verde, sin red: las respuestas de
 - Pruebas adicionales de aislamiento, compatibilidad de datos y respuestas tardías de cuotas.
 - Compilación debug independiente en `dist/debug/iCloudy.app`, manteniendo la versión 0.5.0 y los entitlements de release.
 - Detalles y pasos para depurar en [REFACTOR-0.5.0.md](docs/REFACTOR-0.5.0.md).
+- `scripts/repair-keychain-access.swift` autoriza de una vez todas las credenciales guardadas por
+  compilaciones anteriores, en lugar de acertar con «Permitir siempre» dos veces por cuenta.
 
 ### O2 Cloud
 

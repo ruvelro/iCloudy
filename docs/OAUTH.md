@@ -168,7 +168,19 @@ y ya no pregunta más, ni siquiera tras recompilar.
 
 Los elementos creados por compilaciones anteriores a la existencia del certificado conservan la lista de entonces,
 así que preguntarán una vez cada uno hasta que se les diga «Permitir siempre». Con una cuenta por elemento, eso son
-varias preguntas seguidas la primera vez, y ninguna después.
+varias preguntas seguidas la primera vez, y ninguna después. Y no es una por cuenta, sino dos: una al leer la
+credencial al arrancar y otra al escribir el token renovado, porque «Permitir» solo cubre ese acceso concreto.
+
+Para no depender de acertar con el botón, este script hace lo mismo de una vez sobre todos los elementos:
+
+```sh
+swift scripts/repair-keychain-access.swift --check   # solo informa, no toca nada
+swift scripts/repair-keychain-access.swift           # añade los paquetes que falten
+```
+
+Sin argumentos autoriza `dist/iCloudy.app` y `dist/debug/iCloudy.app`; se le pueden pasar otras rutas. Cambiar una
+lista de acceso también está protegido, así que macOS pide la contraseña del llavero una vez por elemento reparado,
+y ya no vuelve a preguntar. El script no descifra ni reescribe ninguna credencial: solo toca la lista de acceso.
 
 Las escrituras de credenciales actualizan la entrada existente sin borrarla y conservan su lista de acceso. El arranque no reescribe credenciales para cambiar permisos: una migración de firma o ACL debe tratarse por separado, para no perder tokens ni competir con su renovación.
 
