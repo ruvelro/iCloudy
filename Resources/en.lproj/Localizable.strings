@@ -1866,3 +1866,10 @@
 "Perfil" = "Profile";
 "Token de sesión (solo con credenciales temporales)" = "Session token (temporary credentials only)";
 "Estas credenciales caducan el %@; después habrá que volver a conectar la cuenta." = "These credentials expire on %@; after that the account will need connecting again.";
+
+/* O2 Cloud: the desktop client's sign-in */
+"Abriendo la sesión…" = "Opening the session…";
+"O2 Cloud abrió la sesión sin devolver su clave de validación." = "O2 Cloud opened the session without returning its validation key.";
+"O2 Cloud rechazó el acceso (HTTP %lld)." = "O2 Cloud refused the sign-in (HTTP %lld).";
+"Telefónica no renovó el acceso a O2 Cloud (HTTP %lld)." = "Telefónica did not renew access to O2 Cloud (HTTP %lld).";
+"No se pudo abrir la sesión: %@ Vuelve a intentarlo." = "The session could not be opened: %@ Try again.";

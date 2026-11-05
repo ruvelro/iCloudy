@@ -31,6 +31,12 @@ final class O2WebLoginModel: ObservableObject {
     @Published var failed: String?
     /// Receives the session once O2 has granted one.
     var onSuccess: (@MainActor (String, [HTTPCookie], String?, [HTTPCookie]) -> Void)?
+    /// Receives the session opened as the desktop client, with the tokens that renew it, and the sign-in's cookies.
+    var onGranted: (@MainActor (O2OAuth.Login, [HTTPCookie]) -> Void)?
+    /// The desktop client's sign-in, on the servers that have one. The others keep the web client's.
+    private(set) var pending: O2OAuth.Pending?
+    /// Where the code is traded for tokens. A test hands in a stand-in.
+    var network = URLSession(configuration: .ephemeral)
     /// Identifies the persistent store this sign-in happens in, which becomes the account's own.
     let store: UUID
     /// A persistent store, on purpose. O2's server ends a session after about an hour of silence, so a Mac that
@@ -48,10 +54,14 @@ final class O2WebLoginModel: ObservableObject {
     /// makes sense.
     @Published var canFinishByHand = false
 
-    init(host: String, store: UUID = UUID()) { self.host = host; self.store = store }
+    init(host: String, store: UUID = UUID()) {
+        self.host = host; self.store = store
+        pending = O2OAuth.begin(host: host)
+    }
 
-    /// The address O2's own client uses to start the flow.
-    var start: URL { O2WebSession.start(host: host) }
+    /// Where the sign-in starts: Telefónica's page for the desktop client when this server has one, and the
+    /// address O2's web client uses otherwise.
+    var start: URL { pending?.url ?? O2WebSession.start(host: host) }
 
     /// Points the window at another operator's server. The view is rebuilt around the new host, so whatever the old
     /// one had loaded is left behind rather than half-replaced.
@@ -65,8 +75,40 @@ final class O2WebLoginModel: ObservableObject {
         canFinishByHand = false
         failed = nil
         status = L("Abriendo el acceso de O2…")
+        pending = O2OAuth.begin(host: clean)
         host = clean
     }
+
+    /// Looks at where the window is about to go. Telefónica ends the desktop client's sign-in by sending the browser
+    /// to a page on O2's server with the code in the address; that page is never loaded, the code is taken from the
+    /// address and traded here. Says whether the navigation has to stop.
+    func intercept(_ url: URL) -> Bool {
+        guard let pending, let code = O2OAuth.code(in: url, for: pending) else { return false }
+        guard !done else { return true }
+        done = true
+        status = L("Abriendo la sesión…")
+        Task { await grant(code: code, pending: pending) }
+        return true
+    }
+    private func grant(code: String, pending: O2OAuth.Pending) async {
+        do {
+            let tokens = try await O2OAuth.exchange(code: code, pending: pending, session: network)
+            let login = try await O2OAuth.login(host: host, tokens: tokens, session: network)
+            guard self.pending == pending else { return }
+            status = L("Sesión iniciada. Cerrando…")
+            stop()
+            onGranted?(login, await signInCookies())
+        } catch {
+            guard self.pending == pending else { return }
+            // A code is good once. Starting again is what a second try needs, so the window is told to reload.
+            done = false
+            self.pending = O2OAuth.begin(host: host)
+            failed = L("No se pudo abrir la sesión: \(error.localizedDescription) Vuelve a intentarlo.")
+            restart?(start)
+        }
+    }
+    /// Loads the sign-in again from the start. The web view supplies it.
+    var restart: (@MainActor (URL) -> Void)?
 
     /// How long the watcher waits between two looks at the cookies, and how many looks it takes before giving up.
     var pollInterval: Duration = .milliseconds(700)
@@ -158,6 +200,7 @@ struct O2WebView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.load(URLRequest(url: model.start))
+        model.restart = { [weak webView] url in webView?.load(URLRequest(url: url)) }
         model.watch(webView)
         return webView
     }
@@ -168,7 +211,16 @@ struct O2WebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         let model: O2WebLoginModel
         init(model: O2WebLoginModel) { self.model = model }
+        /// Server redirects come through here too, which is how Telefónica hands the code back.
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+            let stop = navigationAction.request.url.map(model.intercept) ?? false
+            decisionHandler(stop ? .cancel : .allow)
+        }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            // Stopping at the page that carries the code is a cancelled navigation, not a failure.
+            if (error as NSError).domain == "WebKitErrorDomain", (error as NSError).code == 102 { return }
+            if (error as NSError).code == NSURLErrorCancelled { return }
             model.failed = error.localizedDescription
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -227,6 +279,14 @@ struct O2WebLoginView: View {
         }
         .frame(width: 720, height: 720)
         .onAppear {
+            login.onGranted = { session, sso in
+                Task {
+                    await model.completeO2(host: login.host, validationKey: session.key, cookies: session.cookies,
+                                           userAgent: O2OAuth.userAgent, sso: sso, webStore: login.store,
+                                           tokens: session.tokens)
+                    finish()
+                }
+            }
             login.onSuccess = { key, cookies, agent, sso in
                 Task {
                     await model.completeO2(host: login.host, validationKey: key, cookies: cookies,
@@ -429,7 +489,8 @@ final class O2SilentRenewal {
     private let store: UUID?
     init(host: String, store: UUID?) { self.host = host; self.store = store }
 
-    typealias Renewed = (key: String, cookies: [HTTPCookie], userAgent: String?, sso: [HTTPCookie])
+    typealias Renewed = (key: String, cookies: [HTTPCookie], userAgent: String?, sso: [HTTPCookie],
+                         tokens: O2OAuth.Tokens?)
     /// Returns the new session, or nil when it could not be had without the person taking part.
     func attempt(sso: [HTTPCookie] = [], timeout: TimeInterval = 25) async -> Renewed? {
         let configuration = WKWebViewConfiguration()
@@ -438,7 +499,12 @@ final class O2SilentRenewal {
         self.webView = webView
         defer { self.webView = nil }
 
-        let start = O2WebSession.start(host: host)
+        // An account that signed in as the desktop client renews the same way, so it gets tokens back and the next
+        // death of the session needs no web view at all.
+        let pending = O2OAuth.begin(host: host)
+        let catcher = O2CodeCatcher(pending: pending)
+        webView.navigationDelegate = catcher
+        let start = pending?.url ?? O2WebSession.start(host: host)
         // The key from the dead session is still in the store. Clearing it first means that seeing one again can
         // only mean the server has just handed out a new one, rather than this reading its own leftovers.
         let jar = configuration.websiteDataStore.httpCookieStore
@@ -464,6 +530,21 @@ final class O2SilentRenewal {
             // Cancelled means the account was disconnected or signed in to again: the web view stops here rather
             // than carrying on to a session nobody will adopt.
             do { try await Task.sleep(nanoseconds: 700_000_000) } catch { break }
+            if let code = catcher.code, let pending {
+                let network = URLSession(configuration: .ephemeral)
+                defer { network.invalidateAndCancel() }
+                do {
+                    let tokens = try await O2OAuth.exchange(code: code, pending: pending, session: network)
+                    let login = try await O2OAuth.login(host: host, tokens: tokens, session: network)
+                    guard !Task.isCancelled else { break }
+                    let fresh = await jar.cookies().filter { O2WebSession.isSignInCookie($0, host: host) }
+                    O2Log.record("renovación silenciosa · conseguida sin intervención, con token")
+                    return (login.key, login.cookies, O2OAuth.userAgent, fresh, login.tokens)
+                } catch {
+                    O2Log.record("renovación silenciosa · el código no abrió sesión: \(error.localizedDescription)")
+                    return nil
+                }
+            }
             let cookies = await configuration.websiteDataStore.httpCookieStore.cookies()
             guard !Task.isCancelled else { break }
             let mine = cookies.filter { O2WebSession.isServerCookie($0, host: host) }
@@ -472,7 +553,7 @@ final class O2SilentRenewal {
                 guard !Task.isCancelled else { break }
                 let fresh = cookies.filter { O2WebSession.isSignInCookie($0, host: host) }
                 O2Log.record("renovación silenciosa · conseguida sin intervención")
-                return (key, mine, agent, fresh)
+                return (key, mine, agent, fresh, nil)
             }
         }
         if Task.isCancelled {
@@ -485,5 +566,22 @@ final class O2SilentRenewal {
         let stuck = webView.url?.host ?? "sin página"
         O2Log.record("renovación silenciosa · no se pudo, se quedó en \(stuck)")
         return nil
+    }
+}
+
+/// Stops a hidden renewal at the page Telefónica sends the code to, and keeps the code.
+@MainActor
+final class O2CodeCatcher: NSObject, WKNavigationDelegate {
+    private let pending: O2OAuth.Pending?
+    private(set) var code: String?
+    init(pending: O2OAuth.Pending?) { self.pending = pending }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        if let pending, let url = navigationAction.request.url, let found = O2OAuth.code(in: url, for: pending) {
+            code = found
+            decisionHandler(.cancel)
+        } else {
+            decisionHandler(.allow)
+        }
     }
 }

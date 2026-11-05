@@ -201,7 +201,7 @@ extension AppModel {
         }, adopt: { [weak self] renewed, isCurrent in
             await self?.completeO2(host: host, validationKey: renewed.key, cookies: renewed.cookies,
                                    userAgent: renewed.userAgent, sso: renewed.sso, replacing: current,
-                                   select: false, isCurrent: isCurrent)
+                                   select: false, isCurrent: isCurrent, tokens: renewed.tokens)
         }, finished: { [weak self] in
             // Released only once the new session has been proved and written. Clearing it before that showed the
             // "expired" notice, with its button, over an account that was about to fix itself.
@@ -214,11 +214,12 @@ extension AppModel {
     ///
     /// `isCurrent` comes with a silent renewal and is asked right before anything is written: proving the session
     /// takes a request, and the account may have been disconnected, or signed in to by hand, while it was out.
-    /// `webStore` is the WebKit store the sign-in window used, which becomes the account's own.
+    /// `webStore` is the WebKit store the sign-in window used, which becomes the account's own. `tokens` come with
+    /// a sign-in as the desktop client, and are what renews the session later without a web view.
     func completeO2(host: String, validationKey: String, cookies: [HTTPCookie], userAgent: String?,
                     sso: [HTTPCookie] = [], replacing existing: Account? = nil,
                     select shouldSelect: Bool = true, isCurrent: (@MainActor () -> Bool)? = nil,
-                    webStore: UUID? = nil) async {
+                    webStore: UUID? = nil, tokens: O2OAuth.Tokens? = nil) async {
         // A renewal runs in the background and must not touch the state of a connection sheet somebody may be using.
         if shouldSelect { connectionError = nil; connecting = true }
         defer { if shouldSelect { connecting = false } }
@@ -226,7 +227,8 @@ extension AppModel {
             guard !validationKey.isEmpty else {
                 throw CloudError.message(L("El acceso no terminó de completarse. Vuelve a intentarlo desde la página de O2."))
             }
-            let state = O2Session(host: host, validationKey: validationKey, cookies: cookies, userAgent: userAgent)
+            let state = O2Session(host: host, validationKey: validationKey, cookies: cookies, userAgent: userAgent,
+                                  tokens: tokens)
             let probe = URLSession(configuration: .ephemeral)
             defer { probe.invalidateAndCancel() }
             // Asking who this is proves the session works before anything is written to the Keychain.
@@ -245,8 +247,8 @@ extension AppModel {
             // Signing in again to an account that already had a store leaves that one behind.
             let previousStore = accounts.first { $0.id == account.id }.flatMap(O2WebSession.storeID(of:))
             let credential = Credential(accessToken: "", refreshToken: "", expires: .distantFuture,
-                                        secret: O2API.store(validationKey: validationKey, cookies: cookies,
-                                                            userAgent: userAgent, sso: sso))
+                                        secret: O2API.store(validationKey: state.validationKey, cookies: state.cookies,
+                                                            userAgent: userAgent, sso: sso, tokens: state.tokens))
             // Nothing between this check and the writes below awaits, so it cannot go stale in between.
             if let isCurrent {
                 guard isCurrent(), let existing, accounts.contains(where: { $0.id == existing.id }) else {

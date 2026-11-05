@@ -22,8 +22,13 @@ final class O2Session {
     /// Set when the server renewed something, so the caller knows the Keychain copy is behind.
     var renewed = false
     var rootFolder: String?
-    init(host: String, validationKey: String, cookies: [HTTPCookie] = [], userAgent: String? = nil) {
+    /// The desktop client's tokens, when the account signed in that way. Every call carries them, as that client
+    /// does, and they are what renews the session once the server has dropped it.
+    var tokens: O2OAuth.Tokens?
+    init(host: String, validationKey: String, cookies: [HTTPCookie] = [], userAgent: String? = nil,
+         tokens: O2OAuth.Tokens? = nil) {
         self.host = host; self.validationKey = validationKey; self.cookies = cookies; self.userAgent = userAgent
+        self.tokens = tokens
     }
     /// Headers every request to this server carries, whatever it is asking for.
     func apply(to request: inout URLRequest) {
@@ -32,6 +37,17 @@ final class O2Session {
         if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
         request.httpShouldHandleCookies = false
         if let cookieHeader { request.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        if let tokens {
+            request.setValue(O2OAuth.authorization(tokens), forHTTPHeaderField: "Authorization")
+            request.setValue(O2OAuth.deviceID(host: host), forHTTPHeaderField: "X-deviceid")
+        }
+    }
+    /// Takes over a session the server has just opened for the same tokens.
+    func adopt(_ login: O2OAuth.Login) {
+        absorb(login.cookies)
+        validationKey = login.key
+        tokens = login.tokens
+        renewed = true
     }
     /// Takes in whatever the server just set. The platform renews the key through the cookie rather than through the
     /// body, so ignoring this is what made sessions die after a few minutes of use.
@@ -47,7 +63,8 @@ final class O2Session {
             merged.removeAll { $0.name == cookie.name }
             merged.append(cookie)
             renewed = true
-            if cookie.name == "validationKey", cookie.value != validationKey { validationKey = cookie.value }
+            // The web client spells it validationKey; the session the desktop client opens, validationkey.
+            if cookie.name.lowercased() == "validationkey", cookie.value != validationKey { validationKey = cookie.value }
         }
         cookies = merged
     }
@@ -76,6 +93,9 @@ enum O2MediaKind: String {
 @MainActor
 final class O2Provider: CloudSession, CloudProvider {
     var o2SessionCache: O2Session?
+    /// The token renewal in flight. Two calls that find the session dead at once share it: the refresh token may
+    /// rotate when used, and a second renewal with the one just spent would fail and sign the account out.
+    var o2TokenRenewal: Task<Bool, Never>?
     override func dropCaches() { o2SessionCache?.rootFolder = nil }
     override func invalidate() { super.invalidate(); o2SessionCache = nil }
 }
@@ -111,8 +131,9 @@ extension O2Provider {
 
     var o2Host: String { account.options["host"] ?? "cloud.o2online.es" }
 
-    /// Restores the session obtained through O2's own sign-in pages. There is no password to replay and no token to
-    /// refresh: when the session goes, the only way back is signing in again.
+    /// Restores the session obtained through O2's own sign-in pages. There is no password to replay. An account signed
+    /// in as the desktop client also has tokens, which renew the session; one signed in through the web client does
+    /// not, and when its session goes the only way back is signing in again.
     func o2Session() throws -> O2Session {
         guard !invalidated else { throw CancellationError() }
         if let o2SessionCache { return o2SessionCache }
@@ -121,7 +142,7 @@ extension O2Provider {
             throw CloudError.sessionExpired(L("La sesión de O2 Cloud ha caducado. Vuelve a iniciar sesión."))
         }
         let state = O2Session(host: o2Host, validationKey: restored.validationKey, cookies: restored.cookies,
-                              userAgent: restored.userAgent)
+                              userAgent: restored.userAgent, tokens: restored.tokens)
         o2SessionCache = state
         return state
     }
@@ -135,27 +156,81 @@ extension O2Provider {
     /// account looking healthy, with no renewal attempted and no way back but noticing by hand.
     func o2Retrying<T>(_ path: String, _ action: String, _ work: (O2Session) async throws -> T) async throws -> T {
         let state = try o2Session()
+        do { return try await o2Rotating(state, work) }
+        catch let error as O2API.Failure where Self.o2IsDead(error) {
+            // A session opened with the desktop client's tokens can be opened again with them, without anybody
+            // taking part. Only when that fails too is the account really signed out.
+            guard state.tokens != nil else { throw o2Expire(error, path, action) }
+            guard await o2Renew(state) else { throw o2Expire(error, path, action) }
+            do { return try await o2Rotating(state, work) }
+            catch let again as O2API.Failure where Self.o2IsDead(again) { throw o2Expire(again, path, action) }
+        }
+    }
+    /// The session is over, as opposed to a key that rotated and came with its replacement.
+    nonisolated static func o2IsDead(_ error: O2API.Failure) -> Bool {
+        error.isExpiredSession || (error.code == "SEC-1003" && (error.data ?? "").isEmpty)
+    }
+    /// Runs the work and, when the platform answers that the validation key has just rotated, runs it again with the
+    /// new one. The key rotates while the session lives on, and the replacement comes inside the error itself.
+    private func o2Rotating<T>(_ state: O2Session, _ work: (O2Session) async throws -> T) async throws -> T {
         do {
             let result = try await work(state)
             o2Persist(state)
             return result
-        } catch let error as O2API.Failure where error.code == "SEC-1003" {
-            // The key rotates while the session lives on, and the replacement comes inside the error itself.
-            guard let fresh = error.data, !fresh.isEmpty else {
-                let detail = L("SEC-1003 sin clave nueva, en \(error.origin ?? path + " " + action)")
-                expireSession(detail)
-                throw CloudError.sessionExpired(L("La sesión de O2 Cloud ha caducado (\(detail)). Vuelve a iniciar sesión."))
-            }
-            state.validationKey = fresh
+        } catch let error as O2API.Failure where error.code == "SEC-1003" && !(error.data ?? "").isEmpty {
+            state.validationKey = error.data!
             state.renewed = true
             o2Persist(state)
             let result = try await work(state)
             o2Persist(state)
             return result
-        } catch let error as O2API.Failure where error.isExpiredSession {
-            let detail = L("\(error.code) en \(error.origin ?? path + " " + action)")
-            expireSession(detail)
-            throw CloudError.sessionExpired(L("La sesión de O2 Cloud ha caducado (\(detail)). Vuelve a iniciar sesión."))
+        }
+    }
+    private func o2Expire(_ error: O2API.Failure, _ path: String, _ action: String) -> CloudError {
+        let origin = error.origin ?? path + " " + action
+        let detail = error.code == "SEC-1003" ? L("SEC-1003 sin clave nueva, en \(origin)") : L("\(error.code) en \(origin)")
+        expireSession(detail)
+        return CloudError.sessionExpired(L("La sesión de O2 Cloud ha caducado (\(detail)). Vuelve a iniciar sesión."))
+    }
+
+    /// Opens a new session for a dead one with the desktop client's tokens: first by handing the access token back
+    /// to the platform, which is what its own client does, and when Telefónica no longer accepts it, by trading the
+    /// refresh token for new ones. Says whether a working session came out of it.
+    func o2Renew(_ state: O2Session) async -> Bool {
+        if let running = o2TokenRenewal { return await running.value }
+        let task = Task { @MainActor in await self.o2RenewNow(state) }
+        o2TokenRenewal = task
+        defer { o2TokenRenewal = nil }
+        return await task.value
+    }
+    private func o2RenewNow(_ state: O2Session) async -> Bool {
+        guard let tokens = state.tokens, !invalidated else { return false }
+        O2Log.record("renovación con token · empieza")
+        if let login = try? await O2OAuth.login(host: state.host, tokens: tokens, session: session) {
+            state.adopt(login)
+            o2Persist(state)
+            O2Log.record("renovación con token · sesión nueva con el mismo token")
+            return true
+        }
+        guard let client = O2OAuth.client(host: state.host), !tokens.refreshToken.isEmpty, !invalidated else {
+            O2Log.record("renovación con token · no hay con qué refrescarlo")
+            return false
+        }
+        do {
+            let fresh = try await O2OAuth.refresh(tokens, client: client, session: session)
+            // Written before anything else: if the refresh token rotated, the old one is spent, and losing the new
+            // one to a failure below would sign the account out for good.
+            state.tokens = fresh
+            state.renewed = true
+            o2Persist(state)
+            let login = try await O2OAuth.login(host: state.host, tokens: fresh, session: session)
+            state.adopt(login)
+            o2Persist(state)
+            O2Log.record("renovación con token · token refrescado y sesión nueva")
+            return true
+        } catch {
+            O2Log.record("renovación con token · no se pudo: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -177,7 +252,7 @@ extension O2Provider {
             guard var credential = try credentials.read(account.credentialKey) else { return }
             let sso = O2API.restoreSSO(credential.secret)
             credential.secret = O2API.store(validationKey: state.validationKey, cookies: state.cookies,
-                                            userAgent: state.userAgent, sso: sso)
+                                            userAgent: state.userAgent, sso: sso, tokens: state.tokens)
             try credentials.save(credential, key: account.credentialKey)
             state.renewed = false
         } catch {

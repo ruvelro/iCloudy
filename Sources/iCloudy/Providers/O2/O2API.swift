@@ -109,6 +109,12 @@ enum O2API {
             // stale with one that was never signed in, and bury the reason.
             if http.statusCode != 401, http.statusCode != 403 { state.absorb(arrived) }
         }
+        // A session opened with the desktop client's tokens may get them back rotated, in the same header shape.
+        if (200..<300).contains(http.statusCode), let tokens = state.tokens,
+           let header = http.value(forHTTPHeaderField: "Authorization"), let rotated = O2OAuth.rotated(header, over: tokens) {
+            state.tokens = rotated
+            state.renewed = true
+        }
         // Only the shape of the exchange, never its contents. See O2Log for what is and is not written.
         O2Log.record(O2Log.describe(path: path, action: action, status: http.statusCode,
                                     error: errorCode(data),
@@ -159,6 +165,9 @@ enum O2API {
         /// renewed without asking anyone anything, and they have to be kept here because the web view discards them
         /// when the app quits: they carry no expiry date, so WebKit treats them as belonging to that run alone.
         var sso: [StoredCookie]?
+        /// The desktop client's tokens, when the account signed in that way. They are what renews a dead session
+        /// with two requests and no web view.
+        var oauth: O2OAuth.Tokens?
         struct StoredCookie: Codable {
             var name: String
             var value: String
@@ -172,9 +181,9 @@ enum O2API {
         }
     }
     static func store(validationKey: String, cookies: [HTTPCookie], userAgent: String? = nil,
-                      sso: [HTTPCookie] = []) -> String {
+                      sso: [HTTPCookie] = [], tokens: O2OAuth.Tokens? = nil) -> String {
         let stored = StoredSession(validationKey: validationKey, cookies: cookies.map(shrink),
-                                   userAgent: userAgent, sso: sso.map(shrink))
+                                   userAgent: userAgent, sso: sso.map(shrink), oauth: tokens)
         return (try? JSONEncoder().encode(stored)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
     private static func shrink(_ cookie: HTTPCookie) -> StoredSession.StoredCookie {
@@ -195,11 +204,12 @@ enum O2API {
         if let sameSite = value.sameSite { properties[.sameSitePolicy] = sameSite }
         return HTTPCookie(properties: properties)
     }
-    static func restore(_ text: String) -> (validationKey: String, cookies: [HTTPCookie], userAgent: String?)? {
+    static func restore(_ text: String) -> (validationKey: String, cookies: [HTTPCookie], userAgent: String?,
+                                            tokens: O2OAuth.Tokens?)? {
         guard let stored = try? JSONDecoder().decode(StoredSession.self, from: Data(text.utf8)),
               !stored.validationKey.isEmpty else { return nil }
         let cookies = stored.cookies.compactMap(inflate)
-        return (stored.validationKey, cookies, stored.userAgent)
+        return (stored.validationKey, cookies, stored.userAgent, stored.oauth)
     }
 
     /// Who the session belongs to, so the account has a name the person recognises.
