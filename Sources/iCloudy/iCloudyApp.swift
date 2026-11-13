@@ -1135,6 +1135,7 @@ struct ConnectView: View {
             .sheet(item: $model.serverLogin) { cloud in ServerLoginView(model: model, cloud: cloud) }
             .sheet(isPresented: $model.showAdvanced) { AdvancedDriveView(model: model) }
             .sheet(item: $model.o2Login) { request in O2WebLoginView(model: model, host: request.host) }
+            .sheet(item: $model.o2PasswordLogin) { request in O2PasswordLoginView(model: model, host: request.host) }
     }
 
     private func providerButton(_ cloud: Cloud, title: String, subtitle: String, icon: String) -> some View {

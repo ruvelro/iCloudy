@@ -148,6 +148,77 @@ enum O2API {
         return try result(data, state: state, path: path, action: action, sentKey: sent)
     }
 
+    // MARK: - Alternative sign-in (e-mail and password)
+
+    /// How this sign-in introduces itself to the server. The web flow inherits the browser's own identity; this one
+    /// has no browser, so it presents a fixed one and keeps presenting it, because a session handed to one client and
+    /// then used by another that names itself differently is a thing the platform rejects.
+    static let clientUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) iCloudy"
+
+    /// The platform's own e-mail-and-password sign-in, the alternative to the web flow.
+    ///
+    /// Funambol OneMediaHub keeps a classic form login at `POST /sapi/login?action=login`, its body the two fields
+    /// `login` and `password`, url-encoded. It answers with the same envelope as everything else: `data.validationkey`
+    /// when it worked, an `error` object when it did not, and HTTP 200 either way. The session it hands out — the key
+    /// plus the cookies it sets — is the same one the web flow produces, so the rest of the provider treats both
+    /// alike. The one thing it lacks is the sign-in at Telefónica, so a session obtained this way cannot be renewed
+    /// silently: when it ends, the person signs in again.
+    ///
+    /// This only works for accounts that actually carry a Funambol password. An account created through Telefónica's
+    /// single sign-on has none, and the server answers SEC-1001 or SEC-1002 for it, which surfaces as "rechazó el
+    /// correo o la contraseña". Those accounts still need the web flow. Whether a given account has a password is
+    /// exactly what trying this answers.
+    @MainActor
+    static func passwordLogin(host: String, email: String, password: String, session: URLSession) async throws
+        -> (validationKey: String, cookies: [HTTPCookie], userAgent: String) {
+        var request = URLRequest(url: url(host: host, path: "login", action: "login", validationKey: nil))
+        request.httpMethod = "POST"
+        uncached(&request)
+        // The cookies live on the session that is being built, never in URLSession's shared jar, so this account's
+        // material cannot leak into another provider's requests. Set-Cookie is read back from the response by hand.
+        request.httpShouldHandleCookies = false
+        request.setValue("https://\(host)/", forHTTPHeaderField: "Referer")
+        request.setValue(clientUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/x-www-form-urlencoded;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = form(["login": email, "password": password])
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw CloudError.message(L("Respuesta HTTP no válida.")) }
+        var cookies: [HTTPCookie] = []
+        if let fields = http.allHeaderFields as? [String: String], let address = response.url {
+            cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: address)
+        }
+        // Only the shape of the exchange, never the credentials or the key. Same record every other call leaves.
+        O2Log.record(O2Log.describe(path: "login", action: "login", status: http.statusCode, error: errorCode(data),
+                                    keyChanged: false, cookieNames: cookies.map(\.name)))
+        // The body carries the outcome and HTTP does not, so it is read the same way as everything else: a bad
+        // e-mail or password comes back as SEC-1001/1002, which payload turns into a message a person can act on.
+        let envelope = try payload(data)
+        guard let key = (envelope["validationkey"] as? String) ?? (envelope["validationKey"] as? String), !key.isEmpty else {
+            throw CloudError.message(L("O2 Cloud aceptó el acceso pero no devolvió la clave de sesión."))
+        }
+        // The web flow always has `validationKey` among its cookies; some deployments return it only in the body. It
+        // travels as a cookie on every later call, so it is added by hand when the server left it out.
+        if !cookies.contains(where: { $0.name == "validationKey" }),
+           let cookie = HTTPCookie(properties: [.name: "validationKey", .value: key, .domain: host, .path: "/", .secure: "TRUE"]) {
+            cookies.append(cookie)
+        }
+        return (key, cookies, clientUserAgent)
+    }
+
+    /// Url-encodes a form body. Each field is percent-encoded down to the RFC 3986 unreserved set, so a `+` or an `@`
+    /// in a password survives instead of being read as a space or a delimiter, which `URLComponents` would let pass.
+    private static func form(_ pairs: [String: String]) -> Data {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let body = pairs.map { key, value in
+            let name = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+            return "\(name)=\(encoded)"
+        }.joined(separator: "&")
+        return Data(body.utf8)
+    }
+
     /// What iCloudy keeps after a web sign-in: the key every later call carries, and the cookies that identify the
     /// session. There is no password to store, because iCloudy never sees one.
     struct StoredSession: Codable {

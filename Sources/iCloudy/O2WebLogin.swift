@@ -178,6 +178,8 @@ struct O2WebLoginView: View {
                     Button("Ya he entrado") { Task { await login.finishByHand() } }
                         .help("Úsalo solo si has iniciado sesión y esta ventana no se cierra sola")
                 }
+                Button("Correo y contraseña") { model.switchToO2Password(host: login.host) }
+                    .help("Acceso alternativo, sin navegador, con el correo y la contraseña de la cuenta")
                 Button(showServer ? "Ocultar servidor" : "Servidor…") {
                     server = login.host
                     showServer.toggle()
@@ -336,5 +338,71 @@ final class O2SilentRenewal {
         let stuck = webView.url?.host ?? "sin página"
         O2Log.record("renovación silenciosa · no se pudo, se quedó en \(stuck)")
         return nil
+    }
+}
+
+/// The alternative O2 sign-in: the account's own e-mail and password, with no browser window.
+///
+/// This is the platform's classic Funambol login, reached with a button from the web sign-in window. It is offered
+/// as an experiment, because whether it works depends on the account: one created through Telefónica's single
+/// sign-on has no password to give and this is refused for it, while one that does have a password is spared the
+/// window entirely. The server chosen is editable, since the same platform is resold as Movistar (`micloud.movistar.es`)
+/// and others, and the login is identical on each.
+struct O2PasswordLoginView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var host: String
+    @State private var email = ""
+    @State private var password = ""
+
+    init(model: AppModel, host: String) {
+        self.model = model
+        _host = State(initialValue: host)
+    }
+
+    /// Reconnecting knows the account already, so the e-mail and the server are filled in and only the password is asked for.
+    private func prefill() {
+        guard email.isEmpty, let account = model.reconnecting, account.cloud == .o2 else { return }
+        email = account.email
+        if let stored = account.options["host"], !stored.isEmpty { host = stored }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Label("O2 Cloud", systemImage: "antenna.radiowaves.left.and.right").font(.title2)
+                Text("Experimental").font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.orange.opacity(0.18), in: Capsule()).foregroundStyle(.orange)
+            }
+            Text("Acceso alternativo con el correo y la contraseña de la cuenta, sin abrir el navegador. Funciona solo si la cuenta tiene contraseña propia de la plataforma; las creadas con el móvil por SMS no la tienen y hay que entrar por la página de O2.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Label("Aquí sí escribes la contraseña en iCloudy. Se guarda solo la sesión que devuelve el servidor, no la contraseña, igual que con el acceso por la web.", systemImage: "flask")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            TextField("Servidor", text: $host).textFieldStyle(.roundedBorder)
+            Text("Déjalo como está para O2 España. Para Movistar es micloud.movistar.es; para o2 Alemania, cloud.o2.de.")
+                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Correo de la cuenta", text: $email).textFieldStyle(.roundedBorder)
+                .onAppear(perform: prefill)
+            SecureField("Contraseña", text: $password).textFieldStyle(.roundedBorder)
+            if let error = model.connectionError {
+                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Cancelar") { model.o2PasswordLogin = nil; model.reconnecting = nil; dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if model.connecting { ProgressView().controlSize(.small) }
+                Button("Conectar") {
+                    Task {
+                        await model.connectO2Password(host: host, email: email, password: password,
+                                                      replacing: model.reconnecting)
+                        password = ""
+                        if model.connectionError == nil { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.connecting || host.trimmingCharacters(in: .whitespaces).isEmpty || email.isEmpty || password.isEmpty)
+            }
+        }.padding(24).frame(width: 470)
     }
 }

@@ -35,6 +35,8 @@ final class AppModel: ObservableObject {
     /// True while the advanced sheet for shared drives and document libraries is open.
     /// Host of the O2 account being connected, which also drives the sign-in window.
     @Published var o2Login: O2LoginRequest?
+    /// The alternative O2 sign-in, e-mail and password rather than the web window. Its `host` is the server to try.
+    @Published var o2PasswordLogin: O2LoginRequest?
     @Published var showAdvanced = false
     @Published var connecting = false
     @Published var connectionError: String?
@@ -476,6 +478,50 @@ final class AppModel: ObservableObject {
             // instead of to a field on a form that is not on screen.
             if shouldSelect { connectionError = error.localizedDescription }
             else { O2Log.record("renovación silenciosa · no se pudo adoptar: \(error.localizedDescription)") }
+        }
+    }
+
+    /// The alternative O2 sign-in: the platform's own e-mail and password, without a browser window.
+    ///
+    /// It exists to be tried. Many O2 and Movistar accounts were created through Telefónica's single sign-on and have
+    /// no Funambol password at all; for those this fails with "rechazó el correo o la contraseña" and the web flow is
+    /// still the only way in. When it does work it produces the very same session the web flow does, so everything
+    /// downstream is identical, save that there is no Telefónica sign-in to renew it silently with: when the session
+    /// ends, this account signs in again by hand.
+    func connectO2Password(host rawHost: String, email: String, password: String,
+                           replacing existing: Account? = nil, select shouldSelect: Bool = true) async {
+        guard !connecting else { return }
+        connectionError = nil; connecting = true
+        // The host may be typed with a scheme or a trailing path; only the bare hostname is wanted.
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+            .split(separator: "/").first.map(String.init) ?? "cloud.o2online.es"
+        do {
+            let probe = URLSession(configuration: .ephemeral)
+            defer { probe.invalidateAndCancel() }
+            let result = try await O2API.passwordLogin(host: host, email: email, password: password, session: probe)
+            connecting = false
+            // From here the web flow and this one converge: completeO2 proves the session against the server, writes
+            // it to the Keychain and creates the account. There are no Telefónica cookies to pass along, so `sso` is
+            // empty, which is what marks this session as one that cannot renew itself.
+            await completeO2(host: host, validationKey: result.validationKey, cookies: result.cookies,
+                             userAgent: result.userAgent, sso: [], replacing: existing, select: shouldSelect)
+            if connectionError == nil { o2PasswordLogin = nil; reconnecting = nil }
+        } catch {
+            connecting = false
+            connectionError = error.localizedDescription
+        }
+    }
+
+    /// Leaves the web sign-in window for the e-mail-and-password one, keeping the same server. The window is closed
+    /// first and the form opened a moment later, because presenting one sheet in the same turn another is dismissed
+    /// is a hand-off SwiftUI sometimes drops, leaving no sheet at all.
+    func switchToO2Password(host: String) {
+        connectionError = nil
+        o2Login = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            self.o2PasswordLogin = O2LoginRequest(id: host)
         }
     }
 
