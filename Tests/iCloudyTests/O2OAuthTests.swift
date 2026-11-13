@@ -120,6 +120,7 @@ final class O2OAuthTests: XCTestCase {
         let request = try XCTUnwrap(sent)
         XCTAssertEqual(request.url?.path, "/sapi/login/oauth")
         XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), O2OAuth.userAgent)
+        XCTAssertFalse(O2OAuth.userAgent.contains("omh"), "CloudFront rechaza con 401 ese nombre sin la huella TLS del cliente")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-deviceid"), O2OAuth.deviceID(host: "cloud.o2online.es"))
         let data = try envelope(request.value(forHTTPHeaderField: "Authorization"))
         XCTAssertEqual(data["accesstoken"] as? String, "acceso-1")
@@ -370,5 +371,38 @@ final class O2OAuthTests: XCTestCase {
         catch { if case CloudError.sessionExpired = error { XCTFail("Un 403 de CloudFront no caduca la sesión") } }
         XCTAssertFalse(expired)
         XCTAssertEqual(logins, 0, "Tampoco se gasta una renovación en ello")
+    }
+
+    func testOnlyTelefonicaHearsTheDesktopClientsName() async throws {
+        let pending = try XCTUnwrap(O2OAuth.begin(host: "cloud.o2online.es"))
+        var agents: [String: String] = [:]
+        StubProtocol.handler = { [self] request in
+            agents[request.url?.host ?? ""] = request.value(forHTTPHeaderField: "User-Agent")
+            if request.url?.host == "apiseg.telefonica.es" {
+                return (200, [:], Data(#"{"access_token":"a","refresh_token":"r","expires_in":3600}"#.utf8))
+            }
+            return sessionOpened(key: "k", id: "j")
+        }
+        let tokens = try await O2OAuth.exchange(code: "c", pending: pending, session: stubbed())
+        _ = try await O2OAuth.login(host: "cloud.o2online.es", tokens: tokens, session: stubbed())
+        XCTAssertEqual(agents["apiseg.telefonica.es"], O2OAuth.clientAgent)
+        XCTAssertEqual(agents["cloud.o2online.es"], O2OAuth.userAgent)
+    }
+
+    func testASessionSavedWithTheDesktopClientsNameStopsUsingIt() async throws {
+        let cookie = HTTPCookie(properties: [.name: "JSESSIONID", .value: "v", .domain: "cloud.o2online.es", .path: "/"])!
+        store.stored[accountID] = Credential(accessToken: "", refreshToken: "", expires: .distantFuture,
+                                             secret: O2API.store(validationKey: "clave-1", cookies: [cookie],
+                                                                 userAgent: O2OAuth.clientAgent, tokens: tokens()))
+        let account = Account(id: accountID, cloud: .o2, name: "O2 Cloud", email: "ana@ejemplo.com", clientID: "",
+                              clientSecret: nil, serverURL: "https://cloud.o2online.es", bookmark: nil,
+                              options: ["host": "cloud.o2online.es"])
+        var agent: String?
+        StubProtocol.handler = { [self] request in
+            agent = request.value(forHTTPHeaderField: "User-Agent")
+            return (200, [:], quota)
+        }
+        _ = try await CloudAPI(account: account, session: stubbed(), credentials: store).storageQuota()
+        XCTAssertEqual(agent, O2OAuth.userAgent)
     }
 }

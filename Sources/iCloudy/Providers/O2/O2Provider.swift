@@ -150,8 +150,11 @@ extension O2Provider {
               let restored = O2API.restore(credential.secret) else {
             throw CloudError.sessionExpired(L("La sesión de O2 Cloud ha caducado. Vuelve a iniciar sesión."))
         }
+        // Sessions written before CloudFront was found to refuse the desktop client's name kept that name; carrying
+        // it on would get every call refused.
+        let agent = restored.userAgent == O2OAuth.clientAgent ? O2OAuth.userAgent : restored.userAgent
         let state = O2Session(host: o2Host, validationKey: restored.validationKey, cookies: restored.cookies,
-                              userAgent: restored.userAgent, tokens: restored.tokens)
+                              userAgent: agent, tokens: restored.tokens)
         o2SessionCache = state
         return state
     }

@@ -39,9 +39,17 @@ enum O2OAuth {
             return nil
         }
     }
-    /// How the desktop client introduces itself. The session is granted to that client, so iCloudy keeps presenting
-    /// it on every later call rather than switching identity halfway through.
-    static let userAgent = "omh windows client 32.0.7.1"
+    /// How the desktop client introduces itself, which is only said to Telefónica's token endpoint.
+    static let clientAgent = "omh windows client 32.0.7.1"
+    /// What is said to O2's own server instead.
+    ///
+    /// CloudFront sits in front of it and answers 401 to any request that calls itself the desktop client without
+    /// that client's TLS handshake. It does so even for the public `system/information`, so it never reaches O2:
+    /// measured from this Mac, the desktop client's name gets 401 there and any other name gets 200. That is why
+    /// every `login/oauth` came back 401 even with tokens Telefónica had just issued, and why the proxy this flow
+    /// comes from ended up imitating Chrome's handshake. iCloudy cannot change the handshake of `URLSession`, so it
+    /// presents itself as what that handshake is: WebKit, the same identity the web sign-in always used.
+    static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
     static let platform = "windows"
 
     struct Tokens: Codable, Equatable {
@@ -111,7 +119,7 @@ enum O2OAuth {
         request.setValue("application/x-www-form-urlencoded;charset=UTF-8", forHTTPHeaderField: "Content-Type")
         request.setValue("Basic " + Data("\(client.id):\(client.secret)".utf8).base64EncodedString(),
                          forHTTPHeaderField: "Authorization")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(clientAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request, delegate: RedirectGuard.shared)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -212,7 +220,7 @@ enum O2OAuth {
         request.httpShouldHandleCookies = false
         request.setValue(authorization(tokens), forHTTPHeaderField: "Authorization")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
         request.setValue(deviceID(host: host), forHTTPHeaderField: "X-deviceid")
         request.setValue("Mac", forHTTPHeaderField: "X-devicename")
         let (data, response) = try await session.data(for: request, delegate: RedirectGuard.shared)
