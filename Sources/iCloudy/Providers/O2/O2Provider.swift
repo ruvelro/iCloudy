@@ -45,7 +45,7 @@ final class O2Session {
     /// Takes over a session the server has just opened for the same tokens.
     func adopt(_ login: O2OAuth.Login) {
         absorb(login.cookies)
-        validationKey = login.key
+        if let key = login.key { validationKey = key }
         tokens = login.tokens
         renewed = true
     }
@@ -74,6 +74,15 @@ final class O2Session {
     }
 }
 
+/// How a renewal with the desktop client's tokens ended.
+enum O2Renewal: Sendable {
+    case renewed
+    /// Telefónica or O2 said no: the tokens are spent and only signing in again helps.
+    case refused
+    /// Nobody could be asked. The tokens are kept and the next call tries again.
+    case unavailable(String)
+}
+
 /// Which endpoint a file is renamed or deleted through.
 enum O2MediaKind: String {
     case picture, video, audio, file
@@ -95,7 +104,7 @@ final class O2Provider: CloudSession, CloudProvider {
     var o2SessionCache: O2Session?
     /// The token renewal in flight. Two calls that find the session dead at once share it: the refresh token may
     /// rotate when used, and a second renewal with the one just spent would fail and sign the account out.
-    var o2TokenRenewal: Task<Bool, Never>?
+    var o2TokenRenewal: Task<O2Renewal, Never>?
     override func dropCaches() { o2SessionCache?.rootFolder = nil }
     override func invalidate() { super.invalidate(); o2SessionCache = nil }
 }
@@ -161,7 +170,13 @@ extension O2Provider {
             // A session opened with the desktop client's tokens can be opened again with them, without anybody
             // taking part. Only when that fails too is the account really signed out.
             guard state.tokens != nil else { throw o2Expire(error, path, action) }
-            guard await o2Renew(state) else { throw o2Expire(error, path, action) }
+            switch await o2Renew(state) {
+            case .renewed: break
+            case .refused: throw o2Expire(error, path, action)
+            // Telefónica or O2 could not be reached. The tokens are still good, so the account is not signed out:
+            // the next call, or the next keep-alive, tries again.
+            case .unavailable(let detail): throw O2OAuth.Unavailable(detail: detail)
+            }
             do { return try await o2Rotating(state, work) }
             catch let again as O2API.Failure where Self.o2IsDead(again) { throw o2Expire(again, path, action) }
         }
@@ -196,25 +211,28 @@ extension O2Provider {
     /// Opens a new session for a dead one with the desktop client's tokens: first by handing the access token back
     /// to the platform, which is what its own client does, and when Telefónica no longer accepts it, by trading the
     /// refresh token for new ones. Says whether a working session came out of it.
-    func o2Renew(_ state: O2Session) async -> Bool {
+    func o2Renew(_ state: O2Session) async -> O2Renewal {
         if let running = o2TokenRenewal { return await running.value }
         let task = Task { @MainActor in await self.o2RenewNow(state) }
         o2TokenRenewal = task
         defer { o2TokenRenewal = nil }
         return await task.value
     }
-    private func o2RenewNow(_ state: O2Session) async -> Bool {
-        guard let tokens = state.tokens, !invalidated else { return false }
+    private func o2RenewNow(_ state: O2Session) async -> O2Renewal {
+        guard let tokens = state.tokens, !invalidated else { return .refused }
         O2Log.record("renovación con token · empieza")
-        if let login = try? await O2OAuth.login(host: state.host, tokens: tokens, session: session) {
+        do {
+            let login = try await O2OAuth.login(host: state.host, tokens: tokens, session: session, requireProof: true)
             state.adopt(login)
             o2Persist(state)
             O2Log.record("renovación con token · sesión nueva con el mismo token")
-            return true
+            return .renewed
+        } catch {
+            O2Log.record("renovación con token · el mismo token no sirve: \(error.localizedDescription)")
         }
         guard let client = O2OAuth.client(host: state.host), !tokens.refreshToken.isEmpty, !invalidated else {
             O2Log.record("renovación con token · no hay con qué refrescarlo")
-            return false
+            return .refused
         }
         do {
             let fresh = try await O2OAuth.refresh(tokens, client: client, session: session)
@@ -227,10 +245,16 @@ extension O2Provider {
             state.adopt(login)
             o2Persist(state)
             O2Log.record("renovación con token · token refrescado y sesión nueva")
-            return true
+            return .renewed
+        } catch let unavailable as O2OAuth.Unavailable {
+            O2Log.record("renovación con token · sin respuesta útil, se reintentará: \(unavailable.detail)")
+            return .unavailable(unavailable.detail)
+        } catch let error as URLError {
+            O2Log.record("renovación con token · sin red, se reintentará: \(error.code.rawValue)")
+            return .unavailable("URLError \(error.code.rawValue)")
         } catch {
             O2Log.record("renovación con token · no se pudo: \(error.localizedDescription)")
-            return false
+            return .refused
         }
     }
 

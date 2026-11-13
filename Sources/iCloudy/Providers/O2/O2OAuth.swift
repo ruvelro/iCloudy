@@ -118,7 +118,13 @@ enum O2OAuth {
         O2Log.record("token de Telefónica · \(form["grant_type"] ?? "?") · HTTP \(status)"
                      + ((body["error"] as? String).map { " · \($0)" } ?? ""))
         guard (200..<300).contains(status), let access = body["access_token"] as? String, !access.isEmpty else {
-            throw CloudError.sessionExpired(L("Telefónica no renovó el acceso a O2 Cloud (HTTP \(status))."))
+            // Only a refusal of the grant itself means the tokens are gone. An outage, a gateway error or a block at
+            // the edge leaves them as good as they were, and treating that as a sign-out is what threw away a
+            // session that would have come back on the next try.
+            if [400, 401].contains(status) || (body["error"] as? String) == "invalid_grant" {
+                throw CloudError.sessionExpired(L("Telefónica no renovó el acceso a O2 Cloud (HTTP \(status))."))
+            }
+            throw Unavailable(detail: "token HTTP \(status)")
         }
         // A refresh may or may not rotate the refresh token. When it does not, the old one stays good.
         let refresh = (body["refresh_token"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? old?.refreshToken ?? ""
@@ -129,6 +135,12 @@ enum O2OAuth {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// Telefónica or O2 could not be asked just now. The tokens are still good; the renewal is worth trying later.
+    struct Unavailable: Error, LocalizedError {
+        let detail: String
+        var errorDescription: String? { L("O2 Cloud no está disponible ahora mismo (\(detail)). Se volverá a intentar.") }
     }
 
     /// The `Authorization` header the platform reads the tokens from: `oauth` and a JSON envelope in base64.
@@ -155,7 +167,7 @@ enum O2OAuth {
         }
         if let expires = O2API.number(inner["expiresin"] ?? inner["expires_in"]) { fresh.expiresIn = Int(expires) }
         guard fresh.accessToken != tokens.accessToken || fresh.refreshToken != tokens.refreshToken else { return nil }
-        fresh.issued = Date()
+        fresh.issued = O2API.number(inner["lastrefreshdate"] ?? root["responsetime"]).flatMap(serverDate) ?? Date()
         return fresh
     }
 
@@ -171,14 +183,26 @@ enum O2OAuth {
 
     /// A session at O2, opened with the tokens.
     struct Login {
-        var key: String
+        /// Nil when a renewal brought only a new `JSESSIONID`: the key already held stays good.
+        var key: String?
         var cookies: [HTTPCookie]
         var tokens: Tokens
     }
+    /// The platform's times come in milliseconds, and occasionally in seconds.
+    static func serverDate(_ value: Int64) -> Date? {
+        guard value > 0 else { return nil }
+        return Date(timeIntervalSince1970: value > 100_000_000_000 ? Double(value) / 1000 : Double(value))
+    }
     /// Opens a session. Also what renews one: the server takes the same access token again and hands out a new
     /// session for it, for as long as Telefónica considers the token good.
+    ///
+    /// `requireProof` is for that renewal. Handed an access token that has expired, the server still answers 200 and
+    /// sets cookies, but the session is anonymous and the next call is refused again. A real one comes with the
+    /// tokens rotated in the `Authorization` header or with the `responsetime` that was asked for. Taking cookies
+    /// alone as a renewal is what made the account expire without the refresh token ever being tried; the proxy
+    /// this flow comes from fell into the same trap and fixed it the same way in its 2.4.0.
     @MainActor
-    static func login(host: String, tokens: Tokens, session: URLSession) async throws -> Login {
+    static func login(host: String, tokens: Tokens, session: URLSession, requireProof: Bool = false) async throws -> Login {
         var components = URLComponents()
         components.scheme = "https"; components.host = host; components.path = "/sapi/login/oauth"
         components.queryItems = [URLQueryItem(name: "action", value: "login"), URLQueryItem(name: "responsetime", value: "true")]
@@ -199,27 +223,39 @@ enum O2OAuth {
         O2Log.record(O2Log.describe(path: "login/oauth", action: "login", status: http.statusCode,
                                     error: O2API.errorCode(data), keyChanged: false, cookieNames: cookies.map(\.name)))
         guard (200..<300).contains(http.statusCode) else {
+            guard http.statusCode == 401 else { throw Unavailable(detail: "login/oauth HTTP \(http.statusCode)") }
             throw O2API.Failure(code: "SEC-1002", message: L("O2 Cloud rechazó el acceso (HTTP \(http.statusCode))."),
                                 data: nil, origin: "login/oauth login")
         }
         let body = try O2API.payload(data)
+        let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let answered = O2API.number(envelope["responsetime"] ?? body["responsetime"]).flatMap(serverDate)
         func field(_ names: String...) -> String? {
             for name in names {
                 if let value = body[name] as? String, !value.isEmpty { return value }
             }
             return nil
         }
-        // The key arrives as a cookie, in the body, or both, and its name is not always spelt the same way.
-        guard let key = cookies.first(where: { $0.name.lowercased() == "validationkey" })?.value
-                ?? field("validationkey", "validationKey") else {
-            throw CloudError.message(L("O2 Cloud abrió la sesión sin devolver su clave de validación."))
+        let rotated = http.value(forHTTPHeaderField: "Authorization").flatMap { Self.rotated($0, over: tokens) }
+        if requireProof, rotated == nil, answered == nil {
+            O2Log.record("login/oauth · cookies sin prueba de sesión: el token ya no vale")
+            throw O2API.Failure(code: "SEC-1002", message: L("O2 Cloud abrió una sesión vacía: el token de acceso ha caducado."),
+                                data: nil, origin: "login/oauth login")
         }
+        // The key arrives as a cookie, in the body, or both, and its name is not always spelt the same way.
+        let key = cookies.first(where: { $0.name.lowercased() == "validationkey" })?.value ?? field("validationkey", "validationKey")
         if !cookies.contains(where: { $0.name == "JSESSIONID" }), let id = field("jsessionid", "jsessionId", "JSESSIONID"),
            let cookie = HTTPCookie(properties: [.name: "JSESSIONID", .value: id, .domain: host, .path: "/", .secure: "TRUE"]) {
             cookies.append(cookie)
         }
-        let rotated = http.value(forHTTPHeaderField: "Authorization").flatMap { Self.rotated($0, over: tokens) }
-        return Login(key: key, cookies: cookies, tokens: rotated ?? tokens)
+        guard key != nil || cookies.contains(where: { $0.name == "JSESSIONID" }) else {
+            throw CloudError.message(L("O2 Cloud abrió la sesión sin devolver su clave de validación."))
+        }
+        var current = rotated ?? tokens
+        // What the platform reads as the moment the token was last refreshed, taken from its own clock as its
+        // client does, rather than from this Mac's.
+        if rotated == nil, let answered { current.issued = answered }
+        return Login(key: key, cookies: cookies, tokens: current)
     }
 }
 

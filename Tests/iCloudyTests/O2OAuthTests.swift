@@ -46,8 +46,14 @@ final class O2OAuthTests: XCTestCase {
         return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
     }
     private let quota = Data(#"{"data":{"used":1,"quota":2,"nolimit":false}}"#.utf8)
+    /// A real session: the server answers with the `responsetime` it was asked for.
     private func sessionOpened(key: String, id: String) -> (Int, [String: String], Data) {
-        (200, ["Set-Cookie": "JSESSIONID=\(id); Path=/; Secure, validationkey=\(key); Path=/"], Data(#"{"data":{}}"#.utf8))
+        (200, ["Set-Cookie": "JSESSIONID=\(id); Path=/; Secure, validationkey=\(key); Path=/"],
+         Data(#"{"responsetime":1763000000000,"data":{}}"#.utf8))
+    }
+    /// What the server answers to an access token that has expired: 200 and cookies, for an anonymous session.
+    private func emptySession() -> (Int, [String: String], Data) {
+        (200, ["Set-Cookie": "JSESSIONID=anonima; Path=/; Secure, validationkey=vacia; Path=/"], Data(#"{"data":{}}"#.utf8))
     }
 
     // MARK: - The sign-in
@@ -292,5 +298,77 @@ final class O2OAuthTests: XCTestCase {
         XCTAssertNil(login.pending)
         XCTAssertEqual(login.start.host, "cloud.o2.de")
         XCTAssertTrue(login.start.path.hasSuffix("/sapi/oauth/pkce/authorize"))
+    }
+
+    // MARK: - What made the renewal fail
+
+    func testCookiesForAnExpiredTokenAreNotTakenForARenewal() async throws {
+        var refreshes = 0
+        StubProtocol.handler = { [self] request in
+            let url = try XCTUnwrap(request.url)
+            if url.host == "apiseg.telefonica.es" {
+                refreshes += 1
+                return (200, [:], Data(#"{"access_token":"acceso-2","refresh_token":"refresco-2","expires_in":3600}"#.utf8))
+            }
+            if url.path == "/sapi/login/oauth" {
+                let access = try envelope(request.value(forHTTPHeaderField: "Authorization"))["accesstoken"] as? String
+                // The trap: the expired token still gets a 200 and cookies.
+                return access == "acceso-2" ? sessionOpened(key: "clave-2", id: "nueva") : emptySession()
+            }
+            let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "validationkey" }?.value
+            return key == "clave-2" ? (200, [:], quota) : (401, [:], Data())
+        }
+        let api = client()
+        var expired = false
+        api.sessionDidExpire = { _ in expired = true }
+        let answer = try await api.storageQuota()
+        XCTAssertEqual(answer.used, 1)
+        XCTAssertFalse(expired)
+        XCTAssertEqual(refreshes, 1, "Una sesión vacía no es una renovación: hay que refrescar el token")
+        XCTAssertEqual(try savedSession().validationKey, "clave-2")
+    }
+
+    func testTelefonicaBeingDownDoesNotSignTheAccountOut() async throws {
+        StubProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.host == "apiseg.telefonica.es" { return (503, [:], Data()) }
+            return (401, [:], Data())
+        }
+        let api = client()
+        var expired = false
+        api.sessionDidExpire = { _ in expired = true }
+        do { _ = try await api.storageQuota(); XCTFail("Sin sesión no hay cuota") }
+        catch { XCTAssertTrue(error is O2OAuth.Unavailable, "Otro error: \(error)") }
+        XCTAssertFalse(expired, "Los tokens siguen valiendo: se reintenta más tarde")
+        XCTAssertEqual(try savedSession().tokens?.refreshToken, "refresco-1")
+    }
+
+    func testARefusedRefreshTokenDoesSignTheAccountOut() async throws {
+        StubProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.host == "apiseg.telefonica.es" { return (400, [:], Data(#"{"error":"invalid_grant"}"#.utf8)) }
+            return (401, [:], Data())
+        }
+        let api = client()
+        var expired = false
+        api.sessionDidExpire = { _ in expired = true }
+        do { _ = try await api.storageQuota(); XCTFail("Sin sesión no hay cuota") }
+        catch { guard case CloudError.sessionExpired = error else { return XCTFail("Otro error: \(error)") } }
+        XCTAssertTrue(expired)
+    }
+
+    func testABlockFromCloudFrontIsNotADeadSession() async throws {
+        var logins = 0
+        StubProtocol.handler = { request in
+            if request.url?.path == "/sapi/login/oauth" { logins += 1 }
+            return (403, ["Server": "CloudFront", "X-Cache": "Error from cloudfront"], Data("The request could not be satisfied".utf8))
+        }
+        let api = client()
+        var expired = false
+        api.sessionDidExpire = { _ in expired = true }
+        do { _ = try await api.storageQuota(); XCTFail("Bloqueada") }
+        catch { if case CloudError.sessionExpired = error { XCTFail("Un 403 de CloudFront no caduca la sesión") } }
+        XCTAssertFalse(expired)
+        XCTAssertEqual(logins, 0, "Tampoco se gasta una renovación en ello")
     }
 }

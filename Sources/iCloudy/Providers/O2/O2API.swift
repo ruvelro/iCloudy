@@ -120,6 +120,12 @@ enum O2API {
                                     error: errorCode(data),
                                     keyChanged: state.validationKey != sentKey,
                                     cookieNames: arrived.map(\.name)))
+        // CloudFront sits in front of the platform and answers 403 when it decides the traffic looks automated. That
+        // says nothing about the session, and taking it for a dead one signed the account out over a moment's
+        // throttling. It is reported as what it is and the session is left alone.
+        if isEdgeBlock(http) {
+            throw CloudError.message(L("O2 Cloud ha frenado las peticiones por un momento (HTTP 403 de CloudFront). Vuelve a intentarlo en un rato."))
+        }
         guard http.statusCode != 401, http.statusCode != 403 else {
             throw Failure(code: "SEC-1002", message: L("O2 Cloud rechazó la sesión. Vuelve a iniciar sesión."), data: nil,
                           origin: "\(path) \(action)")
@@ -127,6 +133,12 @@ enum O2API {
         guard (200..<300).contains(http.statusCode) else {
             throw CloudError.message(L("O2 Cloud devolvió HTTP \(http.statusCode) en \(path) \(action)."))
         }
+    }
+    /// A refusal from the CDN in front of O2 rather than from O2 itself.
+    static func isEdgeBlock(_ http: HTTPURLResponse) -> Bool {
+        guard http.statusCode == 403 else { return false }
+        let server = (http.value(forHTTPHeaderField: "Server") ?? "") + " " + (http.value(forHTTPHeaderField: "X-Cache") ?? "")
+        return server.lowercased().contains("cloudfront") || http.value(forHTTPHeaderField: "X-Amz-Cf-Id") != nil
     }
     /// Reads the envelope of an answer that has already been interpreted, tagging the failure with where it happened
     /// and with the key the cookie may have brought instead of the body.

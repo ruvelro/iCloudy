@@ -281,7 +281,7 @@ struct O2WebLoginView: View {
         .onAppear {
             login.onGranted = { session, sso in
                 Task {
-                    await model.completeO2(host: login.host, validationKey: session.key, cookies: session.cookies,
+                    await model.completeO2(host: login.host, validationKey: session.key ?? "", cookies: session.cookies,
                                            userAgent: O2OAuth.userAgent, sso: sso, webStore: login.store,
                                            tokens: session.tokens)
                     finish()
@@ -539,7 +539,7 @@ final class O2SilentRenewal {
                     guard !Task.isCancelled else { break }
                     let fresh = await jar.cookies().filter { O2WebSession.isSignInCookie($0, host: host) }
                     O2Log.record("renovación silenciosa · conseguida sin intervención, con token")
-                    return (login.key, login.cookies, O2OAuth.userAgent, fresh, login.tokens)
+                    return (login.key ?? "", login.cookies, O2OAuth.userAgent, fresh, login.tokens)
                 } catch {
                     O2Log.record("renovación silenciosa · el código no abrió sesión: \(error.localizedDescription)")
                     return nil

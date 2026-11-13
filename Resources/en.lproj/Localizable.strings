@@ -1873,3 +1873,6 @@
 "O2 Cloud rechazó el acceso (HTTP %lld)." = "O2 Cloud refused the sign-in (HTTP %lld).";
 "Telefónica no renovó el acceso a O2 Cloud (HTTP %lld)." = "Telefónica did not renew access to O2 Cloud (HTTP %lld).";
 "No se pudo abrir la sesión: %@ Vuelve a intentarlo." = "The session could not be opened: %@ Try again.";
+"O2 Cloud no está disponible ahora mismo (%@). Se volverá a intentar." = "O2 Cloud is not available right now (%@). It will be tried again.";
+"O2 Cloud abrió una sesión vacía: el token de acceso ha caducado." = "O2 Cloud opened an empty session: the access token has expired.";
+"O2 Cloud ha frenado las peticiones por un momento (HTTP 403 de CloudFront). Vuelve a intentarlo en un rato." = "O2 Cloud is holding requests back for a moment (HTTP 403 from CloudFront). Try again in a while.";
