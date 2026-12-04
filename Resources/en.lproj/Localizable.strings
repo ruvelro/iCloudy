@@ -800,7 +800,6 @@
 "Esta cuenta SFTP no tiene una dirección de servidor válida. Vuelve a conectarla." = "This SFTP account has no valid server address. Connect it again.";
 "El puerto SFTP debe estar entre 1 y 65535." = "The SFTP port must be between 1 and 65535.";
 "rechazó el usuario o la contraseña" = "refused the user name or the password";
-"SFTP no copia en el servidor. Descarga el archivo y vuelve a subirlo." = "SFTP does not copy on the server. Download the file and upload it again.";
 "SFTP no tiene enlaces públicos." = "SFTP has no public links.";
 "SFTP no ofrece búsqueda. Navega por las carpetas o usa el filtro de la carpeta actual." = "SFTP offers no search. Browse the folders or use the current folder's filter.";
 "Este servidor SFTP no informa del espacio disponible." = "This SFTP server does not report available storage.";
@@ -2422,3 +2421,6 @@
 "«%@» envía a la papelera del destino lo que ya no está en el origen. Para ejecutarlo desde la línea de órdenes, añade --yes." = "“%@” sends to the destination's trash what is no longer at the source. To run it from the command line, add --yes.";
 "No se pudo leer qué archivos tienes en el Mac: %@ Las marcas verdes empiezan vacías." = "Which files you have on this Mac could not be read: %@ The green marks start empty.";
 "No se pudo guardar qué archivos tienes en el Mac: %@" = "Which files you have on this Mac could not be saved: %@";
+"«%@» ha cambiado en Dropbox desde que iCloudy lo listó, así que no se ha sobrescrito. Actualiza la carpeta y decide qué versión conservar." = "“%@” has changed in Dropbox since iCloudy listed it, so it was not overwritten. Refresh the folder and decide which version to keep.";
+"Esta carpeta compartida no está añadida a tu Dropbox. Añádela desde dropbox.com para abrirla en iCloudy." = "This shared folder has not been added to your Dropbox. Add it from dropbox.com to open it in iCloudy.";
+"Box no dijo con qué usuario se ha iniciado sesión." = "Box did not say which user is signed in.";

@@ -5,6 +5,23 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
 
 ## Sin publicar
 
+### Añadido
+
+- **Funciones de los proveedores que iCloudy no usaba.** Cada una con sus pruebas en `ServerSideFeaturesTests` y
+  `SFTPResumeTests`:
+  - **Búsqueda en el servidor en Nextcloud** (`SEARCH` con DASL sobre `/files/{usuario}`, por páginas) y en los
+    servidores WebDAV que anuncian DASL. Si el servidor la rechaza, se recorre el árbol como antes.
+  - **Dropbox: «Compartido conmigo»**, con las carpetas que otros comparten contigo y los archivos recibidos.
+    «Recientes» sigue sin estar: la API pública de Dropbox no tiene esa lista.
+  - **Box: «Recientes»** (`/recent_items`) y **«Compartido conmigo»** (lo que hay en la raíz cuyo propietario es otra
+    persona, donde Box deja cada colaboración aceptada).
+  - **Dropbox sube en una sola llamada** los archivos de hasta 150 MB, con el `content_hash` comprobado por Dropbox y
+    por iCloudy; los mayores siguen yendo por sesión. Reemplazar un archivo que iCloudy acaba de listar es una
+    actualización de esa revisión: si otro dispositivo lo cambió mientras tanto, la transferencia acaba en un
+    conflicto que lo explica en lugar de sobrescribirlo.
+  - **SFTP copia dentro de la cuenta**: en el servidor con `copy-data` (OpenSSH 9.0 o posterior), y a través del Mac,
+    con nombre oculto hasta terminar, donde no lo hay. Antes no copiaba.
+
 ### Corregido: formas de perder archivos al sincronizar
 
 Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:

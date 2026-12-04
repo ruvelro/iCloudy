@@ -155,18 +155,21 @@ struct CloudCapabilities {
             // Its versions can be listed, read and restored, but not deleted one by one.
             return CloudCapabilities(trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true, asyncCopy: true)
         case .dropbox:
-            // No "recent" or "shared with me" listing in this version; both need APIs beyond plain file browsing.
+            // "Shared with me" is the shared folders and the files received (`DropboxProvider+Shared.swift`). There is
+            // no "recent" listing: Dropbox's public API has no call for it, and walking the account to sort it is no answer.
             // Deleted entries are listed alongside the live ones and files come back through their revisions.
             // Purging exists only on Business accounts; the provider explains the refusal on the others.
             // Revisions are listed, downloaded and restored by `rev`; there is no call to delete a single one.
-            return CloudCapabilities(recents: false, sharedWithMe: false, trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true)
+            return CloudCapabilities(recents: false, trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true)
         case .box:
             // Box has no single "empty trash" call; iCloudy walks the trash and purges item by item.
             // Earlier versions can be promoted back to current and deleted; on free accounts Box keeps none.
-            return CloudCapabilities(recents: false, sharedWithMe: false, trashListing: true, permanentDelete: true, emptyTrash: true, memberSharing: true,
+            // Recents are `/recent_items`; "shared with me" is the root's items owned by others (`BoxProvider+Shared.swift`).
+            return CloudCapabilities(trashListing: true, permanentDelete: true, emptyTrash: true, memberSharing: true,
                                      versions: true, deletesVersions: true, thumbnails: true, undoesTrash: true)
         case .webdav:
-            // Plain WebDAV has no sharing links and no recycle bin. It has no search either; iCloudy walks the tree.
+            // Plain WebDAV has no sharing links and no recycle bin. Search is the server's SEARCH where Nextcloud or a
+            // DASL announcement offers it, and a walk of the tree otherwise (`WebDAVProvider+Search.swift`).
             return CloudCapabilities(recents: false, sharedWithMe: false,
                                      publicLinks: false, reversibleTrash: false, signIn: .password)
         case .ftp:
@@ -176,10 +179,11 @@ struct CloudCapabilities {
                                      reversibleTrash: false, sessionLimit: 1, signIn: .password)
         case .sftp:
             // SSH gives the channel its privacy and the server its identity, but the file protocol is as bare as
-            // FTP's: no search (iCloudy walks the tree), no links, no bin, no copy, no checksum. OpenSSH does report free space.
+            // FTP's: no search (iCloudy walks the tree), no links, no bin, no checksum. OpenSSH does report free space,
+            // and copies on the server with `copy-data`; elsewhere a copy goes through this Mac (`SFTPProvider.sftpCopy`).
             // Uploads and downloads resume by offset: a hidden partial on the server, and one on this Mac.
             return CloudCapabilities(recents: false, sharedWithMe: false,
-                                     publicLinks: false, copy: false, reversibleTrash: false, chunkedUploads: true, resumesDownloads: true,
+                                     publicLinks: false, reversibleTrash: false, chunkedUploads: true, resumesDownloads: true,
                                      sessionLimit: 1, signIn: .password)
         case .volume:
             // The file system gives search, free space and a real Trash; only sharing links are missing.

@@ -267,6 +267,33 @@ actor SFTPClient {
             try await self.status(try await self.request(Packet.rename) { $0.string(temporary); $0.string(path) })
         } }
     }
+    /// Whether the server copies files by itself: OpenSSH's `copy-data`, announced by its sftp-server since 9.0.
+    func copiesOnServer() async throws -> Bool {
+        try await exclusive { try await self.withSession { await self.supports("copy-data") } }
+    }
+    /// Copies `source` into a new file at `target` without the bytes crossing the network: both are opened and the
+    /// server is asked to copy from one handle to the other, from offset 0 to the end (length 0). The target is
+    /// opened with EXCL, so an existing file is refused rather than overwritten, and a failed copy removes it again.
+    func copy(_ source: String, to target: String) async throws {
+        try await exclusive { try await self.withSession {
+            let reader = try await self.handle(try await self.request(Packet.open) { $0.string(source); $0.uint32(0x1); $0.uint32(0) })
+            let writer: Data
+            // WRITE | CREAT | EXCL
+            do { writer = try await self.handle(try await self.request(Packet.open) { $0.string(target); $0.uint32(0x2 | 0x8 | 0x20); $0.uint32(0) }) }
+            catch { try? await self.closeHandle(reader); throw error }
+            do {
+                try await self.status(try await self.request(Packet.extended) {
+                    $0.string("copy-data"); $0.string(reader); $0.uint64(0); $0.uint64(0); $0.string(writer); $0.uint64(0)
+                })
+            } catch {
+                try? await self.closeHandle(reader); try? await self.closeHandle(writer)
+                try? await self.status(try await self.request(Packet.remove) { $0.string(target) })
+                throw error
+            }
+            try await self.closeHandle(reader)
+            try await self.closeHandle(writer)
+        } }
+    }
     /// Free and total bytes of the file system under `path`, when the server implements OpenSSH's extension.
     func statvfs(_ path: String) async throws -> (total: Int64, free: Int64)? {
         try await exclusive { try await self.withSession {

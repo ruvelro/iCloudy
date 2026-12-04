@@ -13,6 +13,8 @@ final class ChunkRetryTests: XCTestCase {
                               serverURL: nil, bookmark: nil, options: [:])
         let api = CloudAPI(account: account, session: URLSession(configuration: config), tokenProvider: { "test-token" })
         (api.provider as CloudSession).blockRetryDelay = { _, _ in 0 }
+        // Small files would go up in one call; these tests are about the blocks of a session.
+        (api.provider as? DropboxProvider)?.simpleUploadLimit = 0
         return api
     }
     private func source(_ payload: Data) throws -> (URL, UploadCheckpoint) {

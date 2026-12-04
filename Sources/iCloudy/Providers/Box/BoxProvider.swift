@@ -4,7 +4,8 @@ import CryptoKit
 /// Box uses numeric ids and keeps files and folders on separate routes, so every call needs to know which one it is.
 @MainActor
 final class BoxProvider: CloudSession, CloudProvider {
-    
+    /// The signed-in user's id, which tells the items shared with them from their own (`BoxProvider+Shared.swift`).
+    var boxUserID: String?
 }
 
 extension BoxProvider {
@@ -270,6 +271,8 @@ extension BoxProvider {
 
 extension BoxProvider {
     func list(parent: String, onPage: (([CloudFile]) -> Void)? = nil) async throws -> [CloudFile] {
+        if parent == Collection.recent.rootID { return try await boxRecents() }
+        if parent == Collection.shared.rootID { return try await boxSharedWithMe(onPage: onPage) }
         return try await boxList(parent: parent, onPage: onPage)
     }
 

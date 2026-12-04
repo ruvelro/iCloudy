@@ -150,6 +150,7 @@ final class SafetyRegressionTests: XCTestCase {
         try Data(repeating: 65, count: count + 8).write(to: local)
         let account = Account(id: "audit-dropbox", cloud: .dropbox, name: "audit", email: "audit", clientID: "", clientSecret: nil)
         let api = makeStubbedClient(account, token: "fake")
+        (api.provider as! DropboxProvider).simpleUploadLimit = 0
         var blocks = 0, sent = Data()
         StubProtocol.handler = { request in
             if request.url!.path.hasSuffix("/start") { return (200, [:], Data(#"{"session_id":"fake"}"#.utf8)) }
@@ -178,6 +179,7 @@ final class SafetyRegressionTests: XCTestCase {
         let config = StubProtocol.configuration()
         let account = Account(id: "test", cloud: .dropbox, name: "test", email: "test", clientID: "", clientSecret: nil)
         let api = CloudAPI(account: account, session: URLSession(configuration: config), tokenProvider: { "fake" })
+        (api.provider as! DropboxProvider).simpleUploadLimit = 0
         var calls = 0
         StubProtocol.handler = { request in
             calls += 1

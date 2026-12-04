@@ -6,7 +6,11 @@ import UniformTypeIdentifiers
 /// Ids therefore change when an item is renamed or moved, which is why every write is followed by a fresh listing.
 @MainActor
 final class DropboxProvider: CloudSession, CloudProvider {
-    
+    /// Below this a file goes up in one `files/upload` call; from it on, in an upload session. Tests lower it.
+    var simpleUploadLimit = DropboxProvider.dropboxSimpleUploadLimit
+    /// The `rev` each file had when it was last listed, by path. Replacing a file sends it, so an edit made elsewhere
+    /// in between is refused by Dropbox as a conflict instead of being overwritten.
+    var knownRevisions: [String: String] = [:]
 }
 
 extension DropboxProvider {
@@ -66,11 +70,37 @@ extension DropboxProvider {
         if parent.hasPrefix(Collection.trashFolderPrefix) {
             return try await dropboxListDeleted(in: String(parent.dropFirst(Collection.trashFolderPrefix.count)), onPage: onPage)
         }
+        if parent == Collection.shared.rootID { return try await dropboxSharedWithMe(onPage: onPage) }
+        try Self.refuseUnmounted(parent)
         var files: [CloudFile] = []
         try await dropboxPages(try await dropboxRPC("files/list_folder", ["path": dropboxPath(parent), "limit": 1000], repeatable: true),
-                               each: { files += ($0["entries"] as? [[String: Any]] ?? []).compactMap(Self.dropboxFile) },
+                               each: { files += ($0["entries"] as? [[String: Any]] ?? []).compactMap(self.noteRevision) },
                                between: { onPage?(Self.sorted(files)) })
         return Self.sorted(files)
+    }
+    /// The item, after keeping its `rev` for a later replacement (`dropboxWriteMode`). The table is cleared rather
+    /// than trimmed when it grows large: a forgotten revision only makes the next replacement unconditional.
+    func noteRevision(_ value: [String: Any]) -> CloudFile? {
+        if value[".tag"] as? String != "folder", let path = value["path_lower"] as? String, let rev = value["rev"] as? String {
+            if knownRevisions.count >= 50_000 { knownRevisions.removeAll() }
+            knownRevisions[path] = rev
+        }
+        return Self.dropboxFile(value)
+    }
+    /// How a commit treats what is already at its path: a new file is only added, and a replacement is an update of
+    /// the revision iCloudy last listed, or a plain overwrite when it never listed one (a session resumed after a relaunch).
+    func dropboxWriteMode(replacing: String?) -> Any {
+        guard let replacing else { return "add" }
+        guard let rev = knownRevisions[replacing.lowercased()] else { return "overwrite" }
+        return [".tag": "update", "update": rev]
+    }
+    /// A replacement refused because the file is no longer at the revision it was sent against: someone changed it
+    /// from another device or app since it was listed. That is a conflict for the person to settle, not a failure.
+    func dropboxRefuseStaleReplacement(_ response: URLResponse, _ data: Data, name: String, replacing: String?) throws {
+        guard let replacing, (response as? HTTPURLResponse)?.statusCode == 409,
+              let summary = (try? HTTP.json(data))?["error_summary"] as? String, summary.contains("conflict") else { return }
+        knownRevisions[replacing.lowercased()] = nil
+        throw CloudError.conflict(L("«\(name)» ha cambiado en Dropbox desde que iCloudy lo listó, así que no se ha sobrescrito. Actualiza la carpeta y decide qué versión conservar."))
     }
     /// `list_folder` and its `continue`, to the end.
     func dropboxPages(_ first: [String: Any], each: ([String: Any]) -> Void, between: () -> Void) async throws {
@@ -183,7 +213,7 @@ extension DropboxProvider {
         let hits = (result["matches"] as? [[String: Any]] ?? []).compactMap { match -> SearchHit? in
             guard let wrapper = match["metadata"] as? [String: Any],
                   let metadata = wrapper["metadata"] as? [String: Any],
-                  let file = Self.dropboxFile(metadata) else { return nil }
+                  let file = noteRevision(metadata) else { return nil }
             return SearchHit(accountID: account.id, file: file, parentID: CloudSession.dropboxParent(file.id))
         }
         return SearchPage(hits: hits, next: result["has_more"] as? Bool == true ? result["cursor"] as? String : nil)
@@ -218,6 +248,9 @@ extension DropboxProvider {
                        save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt {
         let total = cursor.total
         let destination = replacing ?? Self.dropboxJoin(dropboxPath(parent), name)
+        if cursor.sessionID == nil, total < simpleUploadLimit {
+            return try await dropboxSimpleUpload(local: local, destination: destination, name: name, replacing: replacing, cursor: &cursor, save: save, progress: progress)
+        }
         let handle = try FileHandle(forReadingFrom: local)
         defer { try? handle.close() }
         var hasher: DropboxContentHash? = cursor.offset == 0 ? DropboxContentHash() : nil
@@ -270,23 +303,83 @@ extension DropboxProvider {
         try cursor.sourceStamp?.validate(local)
         var finish = try await request(URL(string: "https://content.dropboxapi.com/2/files/upload_session/finish")!, method: "POST")
         finish.setValue(Self.asciiJSON(["cursor": ["session_id": cursor.sessionID!, "offset": cursor.offset],
-                                        "commit": ["path": destination, "mode": replacing == nil ? "add" : "overwrite", "autorename": false, "mute": true]]),
+                                        "commit": ["path": destination, "mode": dropboxWriteMode(replacing: replacing), "autorename": false, "mute": true]]),
                         forHTTPHeaderField: "Dropbox-API-Arg")
         finish.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await upload(&finish, from: Data())
+        try dropboxRefuseStaleReplacement(response, data, name: name, replacing: replacing)
         try HTTP.validate(response, data: data)
         progress(total, total)
         let metadata = (try? HTTP.json(data)) ?? [:]
-        return try cursor.finish(remoteID: metadata["path_lower"] as? String, save: save) {
-            var verification = UploadVerification.unavailable
-            if let expected = metadata["content_hash"] as? String, let hasher {
-                guard expected.lowercased() == hasher.finalize() else {
-                    throw CloudError.message(L("La suma de verificación de «\(name)» no coincide con la que informa el servidor. La copia remota puede estar dañada: revísala o vuelve a subirla."))
-                }
-                verification = .verified
-            }
-            return verification
+        _ = noteRevision(metadata)
+        let verification = Self.dropboxVerify(listed: metadata["content_hash"] as? String, sent: hasher?.finalize(), name: name)
+        return try cursor.finish(remoteID: metadata["path_lower"] as? String, save: save) { try verification.get() }
+    }
+    /// Verified only when Dropbox's hash of what it kept matches the one of the bytes sent; unavailable when either is
+    /// missing. Worked out before `finish`, whose closure may not capture the answer's dictionary.
+    static func dropboxVerify(listed: String?, sent: String?, name: String) -> Result<UploadVerification, Error> {
+        guard let listed, let sent else { return .success(.unavailable) }
+        guard listed.lowercased() == sent.lowercased() else {
+            return .failure(CloudError.message(L("La suma de verificación de «\(name)» no coincide con la que informa el servidor. La copia remota puede estar dañada: revísala o vuelve a subirla.")))
         }
+        return .success(.verified)
+    }
+
+    /// Dropbox takes a file of up to 150 MB in a single `files/upload` call: one request where a session costs three.
+    /// The decimal reading of "MB", so that no reading of it puts a file over the limit.
+    nonisolated static let dropboxSimpleUploadLimit: Int64 = 150_000_000
+
+    /// One request, streamed from the file. The content hash is worked out first and sent along, so Dropbox itself
+    /// refuses bytes that changed on the way or on disk in between, and it is compared again with the one it answers.
+    private func dropboxSimpleUpload(local: URL, destination: String, name: String, replacing: String?, cursor: inout UploadCheckpoint,
+                                     save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt {
+        let total = cursor.total
+        try cursor.sourceStamp?.validate(local)
+        let hash = try await blockingIO {
+            let reader = try FileHandle(forReadingFrom: local)
+            defer { try? reader.close() }
+            var hasher = DropboxContentHash()
+            while let block = try reader.read(upToCount: Int(DropboxProvider.dropboxChunk)), !block.isEmpty { hasher.update(block) }
+            return hasher.finalize()
+        }
+        let url = URL(string: "https://content.dropboxapi.com/2/files/upload")!
+        var request = try await request(url, method: "POST")
+        request.timeoutInterval = 3600
+        request.setValue(Self.asciiJSON(["path": destination, "mode": dropboxWriteMode(replacing: replacing), "autorename": false, "mute": true,
+                                         "content_hash": hash]), forHTTPHeaderField: "Dropbox-API-Arg")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        let delegate = UploadProgress { sent in Task { @MainActor in progress(min(sent, total), total) } }
+        cursor.offset = 0; try save(cursor)
+        progress(0, total)
+        var attempt = 0
+        var answer: (Data, URLResponse)
+        while true {
+            try Task.checkCancellation()
+            answer = try await session.upload(for: request, fromFile: local, delegate: delegate)
+            // Streamed from the file, so it bypasses `upload(_:from:)`, whose 401 policy is applied here.
+            if let renewed = try await renewedAuthorization(after: answer.1) {
+                request.setValue(renewed, forHTTPHeaderField: "Authorization")
+                answer = try await session.upload(for: request, fromFile: local, delegate: delegate)
+                if (answer.1 as? HTTPURLResponse)?.statusCode == 401 { expireSession(); throw CloudError.sessionExpired(nil) }
+            }
+            // Repeated only after the answers by which Dropbox says it applied nothing: a rate limit, a busy account.
+            if attempt < 3, let delay = Self.retryDelay(answer.1, method: "POST", attempt: attempt, onlyRefusals: true)
+                ?? Self.dropboxBusyDelay(answer.1, answer.0, attempt: attempt) {
+                attempt += 1
+                Diagnostics.retrying(account, method: "POST", url: url, status: (answer.1 as? HTTPURLResponse)?.statusCode, attempt: attempt, delay: delay)
+                try await Task.sleep(for: .seconds(delay))
+                continue
+            }
+            break
+        }
+        let (data, response) = answer
+        try dropboxRefuseStaleReplacement(response, data, name: name, replacing: replacing)
+        try HTTP.validate(response, data: data)
+        progress(total, total)
+        let metadata = (try? HTTP.json(data)) ?? [:]
+        _ = noteRevision(metadata)
+        let verification = Self.dropboxVerify(listed: metadata["content_hash"] as? String, sent: hash, name: name)
+        return try cursor.finish(remoteID: metadata["path_lower"] as? String, save: save) { try verification.get() }
     }
 }
 
@@ -326,7 +419,7 @@ extension DropboxProvider {
     }
 
     func currentMetadata(of file: CloudFile) async throws -> CloudFile? {
-        Self.dropboxFile(try await dropboxRPC("files/get_metadata", ["path": dropboxPath(file.id)], repeatable: true))
+        noteRevision(try await dropboxRPC("files/get_metadata", ["path": dropboxPath(file.id)], repeatable: true))
     }
 
     func rename(file: CloudFile, name: String) async throws {

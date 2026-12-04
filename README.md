@@ -45,7 +45,7 @@ terceros**. Tampoco sincroniza tu disco entero a tus espaldas: solo se descarga 
 | **OneDrive** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | SHA-256 / SHA-1 | Estable |
 | **Dropbox** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | `content_hash` | Estable |
 | **Box** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | SHA-1 | Estable |
-| **WebDAV** | Usuario y contraseña | ✅⁸ | ✅¹ | ✅¹ | ✅⁹ | — | Estable |
+| **WebDAV** | Usuario y contraseña | ✅¹² | ✅¹ | ✅¹ | ✅⁹ | — | Estable |
 | **Volúmenes y carpetas** | Carpeta del Mac | ✅ | — | — | ✅² | — | Estable |
 | **SFTP** | Contraseña o clave SSH | ✅⁸ | — | — | — | — | Estable |
 | **FTP / FTPS** | Usuario y contraseña | ✅⁸ | — | — | — | — | Estable |
@@ -69,6 +69,7 @@ terceros**. Tampoco sincroniza tu disco entero a tus espaldas: solo se descarga 
 <br>⁸ Por nombre. El proveedor no tiene búsqueda propia: iCloudy recorre las carpetas (pCloud, con un solo listado recursivo).
 <br>¹⁰ La carpeta de iCloud Drive de este Mac, con el estado de cada archivo (solo en iCloud, bajando, descargado, subiendo), descarga bajo demanda y «Quitar la descarga». Sin cuota: macOS no deja leer la del plan.
 <br>¹¹ Hetzner Storage Box (SFTP y WebDAV), Koofr, Yandex Disk, kDrive, HiDrive, Fastmail Files, Seafile, ownCloud Infinite Scale y Nextcloud (con inicio de sesión en el navegador), más Storj e iDrive e2 en S3: dirección, puerto y ruta ya puestos sobre los proveedores WebDAV, SFTP y S3. Azure, en su [guía](docs/AZURE.md).
+<br>¹² En el servidor, con `SEARCH` (DASL), en Nextcloud y en los servidores WebDAV que lo anuncian: una sola petición en lugar de recorrer las carpetas. Si el servidor la rechaza (ownCloud, por ejemplo), iCloudy recorre las carpetas como en ⁸.
 </sub>
 
 **SFTP** cubre cualquier servidor SSH y la mayoría de NAS, cifrado y con la clave del servidor comprobada en cada sesión. **WebDAV** cubre Nextcloud, ownCloud, Synology y casi cualquier NAS. **Volúmenes** cubre SMB, AFP, NFS, discos

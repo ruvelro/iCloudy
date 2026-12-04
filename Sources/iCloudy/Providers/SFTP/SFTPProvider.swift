@@ -136,6 +136,42 @@ extension SFTPProvider {
         for child in try await sftpList(parent: file.id) { try await sftpDelete(file: child) }
         try await sftpTranslating { try await client.rmdir(file.id) }
     }
+    /// A copy within the account. Where the server announces `copy-data` the bytes never leave it; elsewhere each file
+    /// comes down to a temporary file of this Mac and goes back up under a hidden name, which takes the target's
+    /// only once it is whole. Folders are recreated and their contents copied one by one. Nothing is overwritten.
+    func sftpCopy(file: CloudFile, toPath: String) async throws {
+        let client = try await sftp()
+        if (try? await client.stat(toPath)) != nil {
+            throw CloudError.conflict(L("Ya existe un elemento con ese nombre en el destino."))
+        }
+        let serverSide = try await sftpTranslating { try await client.copiesOnServer() }
+        try await sftpCopy(file, to: toPath, client: client, serverSide: serverSide)
+    }
+    private func sftpCopy(_ file: CloudFile, to target: String, client: SFTPClient, serverSide: Bool) async throws {
+        try Task.checkCancellation()
+        if file.isFolder {
+            try await sftpTranslating { try await client.mkdir(target) }
+            for child in try await sftpList(parent: file.id) {
+                try await sftpCopy(child, to: FTPListing.join(target, child.name), client: client, serverSide: serverSide)
+            }
+            return
+        }
+        if serverSide {
+            try await sftpTranslating { try await client.copy(file.id, to: target) }
+            return
+        }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("icloudy-sftp-copy-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try await sftpTranslating { try await client.download(file.id, to: scratch, maxBytes: nil) { _ in } }
+        let partial = FTPListing.partialName(for: target)
+        do {
+            try await sftpTranslating { try await client.upload(scratch, to: partial) { _ in } }
+            try await sftpTranslating { try await client.rename(partial, to: target) }
+        } catch {
+            try? await client.remove(partial)
+            throw error
+        }
+    }
     /// How much of an upload goes in one stretch before the checkpoint is saved. The pipeline drains at each
     /// boundary, which costs one round trip per 16 MiB, and a dropped connection loses at most this much.
     nonisolated static let defaultUploadSegment: Int64 = 16 * 1024 * 1024
@@ -214,7 +250,7 @@ extension SFTPProvider {
         try await sftpMove(file: file, toPath: FTPListing.join(try sftpPath(destination), file.name))
     }
     func copy(file: CloudFile, to destination: String, accepted: ((URL) throws -> Void)? = nil) async throws {
-        throw CloudError.message(L("SFTP no copia en el servidor. Descarga el archivo y vuelve a subirlo."))
+        try await sftpCopy(file: file, toPath: FTPListing.join(try sftpPath(destination), file.name))
     }
     func trash(file: CloudFile) async throws { try await sftpDelete(file: file) }
     func publicLink(for file: CloudFile) async throws -> URL {

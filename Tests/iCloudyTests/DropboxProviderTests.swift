@@ -5,8 +5,11 @@ import CryptoKit
 /// Dropbox over the HTTP stub: listing, writes, upload sessions and content hashes.
 @MainActor
 final class DropboxProviderTests: XCTestCase {
-    private func client(_ cloud: Cloud, server: String? = nil) -> CloudAPI {
-        makeStubbedClient(cloud, server: server ?? (cloud == .webdav ? "https://dav.example.com/remote.php/dav/files/ana" : nil))
+    /// Uploads here go through a session unless `simpleUploads`: small files would otherwise take the single call.
+    private func client(_ cloud: Cloud, server: String? = nil, simpleUploads: Bool = false) -> CloudAPI {
+        let api = makeStubbedClient(cloud, server: server ?? (cloud == .webdav ? "https://dav.example.com/remote.php/dav/files/ana" : nil))
+        if !simpleUploads { (api.provider as? DropboxProvider)?.simpleUploadLimit = 0 }
+        return api
     }
     private func temporaryFile(_ payload: Data) throws -> URL {
         let url = try temporaryRoot().appendingPathComponent("payload")
