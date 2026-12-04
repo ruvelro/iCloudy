@@ -73,6 +73,7 @@ struct CompareFolderBrowser: View {
     @State private var loading = false
     @State private var error: String?
     @State private var loadTask: Task<Void, Never>?
+    @FocusState private var focusedRow: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -93,7 +94,7 @@ struct CompareFolderBrowser: View {
                     Text(folder.name).lineLimit(1)
                     Spacer()
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }.contentShape(Rectangle()).onTapGesture { path.append(folder); load() }
+                }.pressableRow { path.append(folder); load() }.focused($focusedRow, equals: folder.id)
             }
             .frame(minHeight: 260)
             .overlay {
@@ -107,7 +108,9 @@ struct CompareFolderBrowser: View {
                 Button("Usar esta carpeta") {
                     onPick(FolderLocation(place: .cloud(accountID: account.id, folder: path.last), trail: path.map(\.name)))
                     dismiss()
-                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                }
+                // Return opens the focused folder; with no folder focused it confirms, as before.
+                .keyboardShortcut(focusedRow == nil ? .defaultAction : nil).buttonStyle(.borderedProminent)
             }
         }
         .padding(24).frame(width: 520)

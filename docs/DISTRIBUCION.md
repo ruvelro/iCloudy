@@ -41,8 +41,14 @@ otra versión que `VERSION`.
 Una versión con guion (`1.0.0-rc.1`) se publica como *pre-release*. GitHub no la cuenta como «la última», así que
 el comprobador de actualizaciones no la ofrece a nadie: sirve para probar.
 
-Sin secretos, la versión sale igual, con «(sin firmar)» en el título, `-unsigned` en los nombres y un aviso al
-principio de las notas que explica cómo abrirla (botón derecho › Abrir) y cómo comprobar la suma.
+Antes de compilar, el flujo pasa las pruebas (`swift test`) sobre el commit de la etiqueta; si fallan, no se
+publica nada. Cada `.zip` y `.dmg` lleva además una atestación de procedencia de GitHub
+(`gh attestation verify <archivo> --repo <dueño>/iCloudy`) que prueba que salió de este flujo y de ese commit.
+
+Sin secretos, una etiqueta **falla** en lugar de publicar sin firmar. Para publicar sin firma a propósito, se lanza
+el flujo a mano sobre la etiqueta (Actions › Release › Run workflow › Use workflow from › Tags › `v0.9.0`) marcando
+`allow_unsigned`. Sale con «(sin firmar)» en el título, `-unsigned` en los nombres y un aviso al principio de las
+notas que explica cómo abrirla (botón derecho › Abrir) y cómo comprobar la suma.
 
 ### En local
 

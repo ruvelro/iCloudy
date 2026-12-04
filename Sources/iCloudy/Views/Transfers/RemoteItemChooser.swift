@@ -15,6 +15,7 @@ struct RemoteItemChooser: View {
     @State private var selected: CloudFile?
     @State private var loading = false
     @State private var error: String?
+    @FocusState private var listFocused: Bool
 
     private var account: Account? { model.accounts.first { $0.id == accountID } }
     private var candidates: [Account] { model.accounts.filter { $0.id != excluding } }
@@ -41,10 +42,15 @@ struct RemoteItemChooser: View {
                     Spacer()
                     if item.isFolder { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { if item.isFolder { path.append(item); load() } }
                 .tag(item.id)
+                .accessibilityElement(children: .combine)
+                .accessibilityActions { if item.isFolder { Button("Abrir carpeta") { enter(item) } } }
             }
+            // A double click or Return on the selected row opens a folder, the same as in the explorer.
+            .contextMenu(forSelectionType: String.self, menu: { _ in }) { ids in
+                if let id = ids.first, let item = items.first(where: { $0.id == id }), item.isFolder { enter(item) }
+            }
+            .focused($listFocused)
             .frame(minHeight: 240)
             .overlay { if loading { ProgressView() } }
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
@@ -54,7 +60,9 @@ struct RemoteItemChooser: View {
                 if allowsFiles, let selected {
                     Button("Elegir «\(selected.name)»") { choose(selected) }
                 }
-                Button("Elegir esta carpeta") { choose(nil) }.keyboardShortcut(.defaultAction).disabled(account == nil)
+                // Return on a selected folder opens it; anywhere else it chooses the folder on show, as before.
+                Button("Elegir esta carpeta") { choose(nil) }
+                    .keyboardShortcut(listFocused && selected?.isFolder == true ? nil : .defaultAction).disabled(account == nil)
             }
         }
         .padding(20).frame(width: 540)
@@ -71,6 +79,7 @@ struct RemoteItemChooser: View {
         onChoose(.remote(accountID: account.id, itemID: id, name: name, isFolder: item?.isFolder ?? true, location: trail.joined(separator: " / ")))
         dismiss()
     }
+    private func enter(_ folder: CloudFile) { path.append(folder); load() }
     private func go(to count: Int) { path = Array(path.prefix(count)); load() }
     private func load() {
         guard let account else { items = []; return }
