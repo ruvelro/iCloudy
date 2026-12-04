@@ -91,7 +91,7 @@ class CloudSession {
             throw CloudError.sessionExpired(error.code == nil ? nil : error.detail)
         }
         try Task.checkCancellation()
-        guard let access = result["access_token"] as? String else { throw CloudError.message(L("No se pudo renovar la sesión. Vuelve a conectar la cuenta.")) }
+        guard let access = result["access_token"] as? String else { throw CloudError.classified(.sessionExpired, L("No se pudo renovar la sesión. Vuelve a conectar la cuenta.")) }
         let updated = Credential(accessToken: access, refreshToken: result["refresh_token"] as? String ?? credential.refreshToken,
                                  expires: Date().addingTimeInterval(result["expires_in"] as? Double ?? 3600))
         // The provider has retired the old refresh token by now, so this one is the only one that still works. It is

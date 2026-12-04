@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // What the `icloudy` command-line companion and the app say to each other. It is the only code they share, so it is
 // a target of its own: the companion does not link the app, and the app does not depend on how the companion is
@@ -7,40 +8,65 @@ import Foundation
 // The app is sandboxed: it cannot listen on a socket another process finds, nor write a file outside its container.
 // What it can do is open URLs sent to it and connect out. So the companion listens on 127.0.0.1 on a port of its
 // choosing, opens `icloudy://cli?…` naming that port and a one-time nonce, and the app connects back and answers
-// in frames. Every request but `pair` carries the token the app handed out when the person approved this companion.
+// in frames.
+//
+// The pairing token never travels: a link is part of `open`'s arguments, which any process can read with `ps`, and
+// LaunchServices may log it. Every request but `pair` carries instead a timestamp and an HMAC-SHA256, keyed with the
+// token, of everything the request asks (`canonical`). The app checks the code, refuses a timestamp more than a minute
+// away from its clock and a nonce it has already seen, so a link copied from a process listing is worth nothing.
 
 /// One request from the companion, carried in the query of an `icloudy://cli` URL.
 public struct CLIRequest: Equatable, Sendable {
-    public static let version = "1"
+    /// 2 since the token left the link. A request in an older format is answered only with the request to update.
+    public static let version = "2"
     public static let commands: Set<String> = ["pair", "accounts", "ls", "get", "put", "search", "open", "jobs"]
+    /// How far a request's timestamp may be from the app's clock, in seconds, either way.
+    public static let freshness: TimeInterval = 60
 
     public var command: String
     public var arguments: [String]
     public var port: UInt16
-    /// Proves the connection that comes back belongs to this request.
+    /// Proves the connection that comes back belongs to this request, and makes each signed request unique.
     public var nonce: String
-    /// The pairing token; nil only for `pair`.
-    public var token: String?
+    /// Seconds since 1970 when the companion signed the request; nil only for `pair`.
+    public var timestamp: Int64?
+    /// HMAC-SHA256 of `canonical`, keyed with the pairing token, in lowercase hex; nil only for `pair`.
+    public var signature: String?
 
-    public init(command: String, arguments: [String], port: UInt16, nonce: String, token: String?) {
-        self.command = command; self.arguments = arguments; self.port = port; self.nonce = nonce; self.token = token
+    public init(command: String, arguments: [String], port: UInt16, nonce: String, timestamp: Int64? = nil, signature: String? = nil) {
+        self.command = command; self.arguments = arguments; self.port = port; self.nonce = nonce
+        self.timestamp = timestamp; self.signature = signature
     }
 
-    public enum Invalid: Error, Equatable { case version, command, port, nonce, arguments }
+    public enum Invalid: Error, Equatable {
+        case command, port, nonce, arguments, signature
+        /// A request in an older format (one that carried the token itself) which still says where to answer: the app
+        /// tells that companion to update instead of leaving it waiting.
+        case outdated(port: UInt16, nonce: String)
+    }
 
     /// Reads a request from the query fields of its URL, refusing anything malformed or out of bounds.
     public init(fields: [String: String]) throws {
-        guard fields["v"] == Self.version else { throw Invalid.version }
-        guard let command = fields["cmd"], Self.commands.contains(command) else { throw Invalid.command }
         guard let port = fields["port"].flatMap(UInt16.init), port >= 1024 else { throw Invalid.port }
         guard let nonce = fields["nonce"], (16...128).contains(nonce.count), nonce.allSatisfy({ $0.isHexDigit }) else { throw Invalid.nonce }
+        guard fields["v"] == Self.version, fields["token"] == nil else { throw Invalid.outdated(port: port, nonce: nonce) }
+        guard let command = fields["cmd"], Self.commands.contains(command) else { throw Invalid.command }
         var arguments: [String] = []
         if let encoded = fields["args"], !encoded.isEmpty {
             guard encoded.count <= 16_384, let data = Data(base64URL: encoded),
                   let decoded = try? JSONDecoder().decode([String].self, from: data), decoded.count <= 16 else { throw Invalid.arguments }
             arguments = decoded
         }
-        self.init(command: command, arguments: arguments, port: port, nonce: nonce, token: fields["token"].flatMap { $0.isEmpty ? nil : $0 })
+        var timestamp: Int64?, signature: String?
+        if let stamp = fields["ts"] {
+            guard stamp.count <= 12, let value = Int64(stamp), value >= 0 else { throw Invalid.signature }
+            timestamp = value
+        }
+        if let code = fields["sig"] {
+            guard code.count == 64, code.allSatisfy({ $0.isHexDigit }) else { throw Invalid.signature }
+            signature = code.lowercased()
+        }
+        self.init(command: command, arguments: arguments, port: port, nonce: nonce, timestamp: timestamp, signature: signature)
     }
 
     public var url: URL {
@@ -50,9 +76,43 @@ public struct CLIRequest: Equatable, Sendable {
         var items = [URLQueryItem(name: "v", value: Self.version), URLQueryItem(name: "cmd", value: command),
                      URLQueryItem(name: "port", value: String(port)), URLQueryItem(name: "nonce", value: nonce)]
         if !arguments.isEmpty, let data = try? JSONEncoder().encode(arguments) { items.append(URLQueryItem(name: "args", value: data.base64URL)) }
-        if let token { items.append(URLQueryItem(name: "token", value: token)) }
+        if let timestamp { items.append(URLQueryItem(name: "ts", value: String(timestamp))) }
+        if let signature { items.append(URLQueryItem(name: "sig", value: signature)) }
         components.queryItems = items
         return components.url!
+    }
+
+    /// What the signature covers: every field that decides what the app does and where it answers, one per line.
+    /// Each argument is base64url-encoded on its own, so no argument can pass for a separator, or for two.
+    public static func canonical(command: String, arguments: [String], port: UInt16, nonce: String, timestamp: Int64) -> Data {
+        let fields = ["icloudy-cli", version, command, arguments.map { Data($0.utf8).base64URL }.joined(separator: ","),
+                      String(port), nonce, String(timestamp)]
+        return Data(fields.joined(separator: "\n").utf8)
+    }
+
+    /// The same request, stamped with `date` and signed with the pairing token.
+    public func signed(with token: String, at date: Date = Date()) -> CLIRequest {
+        var copy = self
+        let stamp = Int64(date.timeIntervalSince1970)
+        let message = Self.canonical(command: command, arguments: arguments, port: port, nonce: nonce, timestamp: stamp)
+        let code = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: Data(token.utf8)))
+        copy.timestamp = stamp
+        copy.signature = Data(code).map { String(format: "%02x", $0) }.joined()
+        return copy
+    }
+
+    /// True when the signature is the token's code for this request. CryptoKit compares in constant time, so the
+    /// time taken says nothing about how much of a forged code was right.
+    public func isSigned(with token: String) -> Bool {
+        guard let timestamp, let signature, let code = Data(hex: signature) else { return false }
+        let message = Self.canonical(command: command, arguments: arguments, port: port, nonce: nonce, timestamp: timestamp)
+        return HMAC<SHA256>.isValidAuthenticationCode(code, authenticating: message, using: SymmetricKey(data: Data(token.utf8)))
+    }
+
+    /// True when the request was signed within `freshness` of `now`, either way.
+    public func isFresh(at now: Date = Date()) -> Bool {
+        guard let timestamp else { return false }
+        return abs(now.timeIntervalSince1970 - TimeInterval(timestamp)) <= Self.freshness
     }
 }
 
@@ -153,5 +213,17 @@ extension Data {
         var base = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while base.count % 4 != 0 { base += "=" }
         self.init(base64Encoded: base)
+    }
+    /// Two hex digits a byte, in either case; nil for anything else.
+    public init?(hex text: String) {
+        let digits = Array(text.utf8)
+        guard digits.count % 2 == 0, text.allSatisfy(\.isHexDigit) else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(digits.count / 2)
+        for pair in stride(from: 0, to: digits.count, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[pair..<pair + 2], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        self.init(bytes)
     }
 }

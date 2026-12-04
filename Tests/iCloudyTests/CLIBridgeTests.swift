@@ -9,16 +9,55 @@ import iCloudyCommandWire
 final class CLIBridgeTests: XCTestCase {
     func testARequestRoundTripsThroughItsURLAndRefusesWhatIsMalformed() throws {
         let request = CLIRequest(command: "ls", arguments: ["Trabajo:/Fotos/año 2024", "x&y=z"], port: 50_123,
-                                 nonce: "0123456789abcdef0123456789abcdef", token: "tok")
+                                 nonce: "0123456789abcdef0123456789abcdef").signed(with: "tok")
         guard case .cli(let parsed) = try URLCommand.parse(request.url) else { return XCTFail("Not a CLI request") }
         XCTAssertEqual(parsed, request)
-        let base = ["v": "1", "cmd": "ls", "port": "50123", "nonce": "0123456789abcdef"]
+        let base = ["v": "2", "cmd": "ls", "port": "50123", "nonce": "0123456789abcdef"]
         XCTAssertNoThrow(try CLIRequest(fields: base))
         var bad = base; bad["cmd"] = "rm"; XCTAssertThrowsError(try CLIRequest(fields: bad), "Only known commands")
         bad = base; bad["port"] = "80"; XCTAssertThrowsError(try CLIRequest(fields: bad), "No privileged ports")
         bad = base; bad["nonce"] = "short"; XCTAssertThrowsError(try CLIRequest(fields: bad))
-        bad = base; bad["v"] = "2"; XCTAssertThrowsError(try CLIRequest(fields: bad))
+        bad = base; bad["v"] = "3"; XCTAssertThrowsError(try CLIRequest(fields: bad))
         bad = base; bad["args"] = "!!"; XCTAssertThrowsError(try CLIRequest(fields: bad))
+        bad = base; bad["sig"] = "abc"; XCTAssertThrowsError(try CLIRequest(fields: bad))
+        bad = base; bad["ts"] = "-5"; XCTAssertThrowsError(try CLIRequest(fields: bad))
+    }
+
+    func testRequestsAreSignedAndTheTokenNeverTravels() throws {
+        let token = String(repeating: "ab", count: 32)
+        let then = Date(timeIntervalSince1970: 1_000_000)
+        let signed = CLIRequest(command: "ls", arguments: ["Trabajo:/a"], port: 50_000, nonce: nonce).signed(with: token, at: then)
+        XCTAssertFalse(signed.url.absoluteString.contains(token), "The token is not in the link, so not in ps either")
+        XCTAssertTrue(signed.isSigned(with: token))
+        XCTAssertFalse(signed.isSigned(with: String(repeating: "cd", count: 32)))
+        XCTAssertFalse(CLIRequest(command: "ls", arguments: ["Trabajo:/a"], port: 50_000, nonce: nonce).isSigned(with: token), "Unsigned")
+        var forged = signed; forged.arguments = ["Trabajo:/b"]; XCTAssertFalse(forged.isSigned(with: token), "Arguments are covered")
+        forged = signed; forged.command = "get"; XCTAssertFalse(forged.isSigned(with: token), "The command is covered")
+        forged = signed; forged.port = 50_001; XCTAssertFalse(forged.isSigned(with: token), "Where to answer is covered")
+        forged = signed; forged.nonce = String(nonce.reversed()); XCTAssertFalse(forged.isSigned(with: token), "The nonce is covered")
+        forged = signed; forged.timestamp = 1_000_001; XCTAssertFalse(forged.isSigned(with: token), "The time is covered")
+        let one = CLIRequest(command: "search", arguments: ["a,b"], port: 50_000, nonce: nonce).signed(with: token, at: then)
+        forged = one; forged.arguments = ["a", "b"]; XCTAssertFalse(forged.isSigned(with: token), "No argument passes for two")
+        guard case .cli(let parsed) = try URLCommand.parse(signed.url) else { return XCTFail("Not a CLI request") }
+        XCTAssertTrue(parsed.isSigned(with: token), "The signature survives the link")
+        XCTAssertTrue(signed.isFresh(at: then.addingTimeInterval(59))); XCTAssertTrue(signed.isFresh(at: then.addingTimeInterval(-59)))
+        XCTAssertFalse(signed.isFresh(at: then.addingTimeInterval(61))); XCTAssertFalse(signed.isFresh(at: then.addingTimeInterval(-61)))
+        XCTAssertEqual(Data(hex: "00ff10"), Data([0, 255, 16]))
+        XCTAssertNil(Data(hex: "0g")); XCTAssertNil(Data(hex: "abc")); XCTAssertNil(Data(hex: "+f"))
+    }
+
+    func testAnOldCompanionIsToldToUpdateInsteadOfLeftWaiting() async throws {
+        let old = try XCTUnwrap(URL(string: "icloudy://cli?v=1&cmd=ls&port=50123&nonce=\(nonce)&token=secreto"))
+        XCTAssertEqual(try URLCommand.parse(old), .cliOutdated(port: 50_123, nonce: nonce))
+        let tokenInLink = try XCTUnwrap(URL(string: "icloudy://cli?v=2&cmd=ls&port=50123&nonce=\(nonce)&token=secreto"))
+        XCTAssertEqual(try URLCommand.parse(tokenInLink), .cliOutdated(port: 50_123, nonce: nonce), "A token in the link is never accepted")
+        let companion = try Companion()
+        async let frames = companion.exchange()
+        await CLIBridge().refuseOutdated(port: companion.port, nonce: nonce)
+        let outdatedFrames = try await frames
+        let answer = message(outdatedFrames)
+        XCTAssertEqual(answer?.ok, false); XCTAssertEqual(answer?.nonce, nonce)
+        XCTAssertTrue(answer?.error?.contains("Contents/Helpers/icloudy") == true, answer?.error ?? "")
     }
 
     func testFramesAndPlaces() throws {
@@ -94,10 +133,17 @@ final class CLIBridgeTests: XCTestCase {
         return model
     }
     private let nonce = "00112233445566778899aabbccddeeff"
-    private func run(_ bridge: CLIBridge, _ model: AppModel, _ command: String, _ arguments: [String] = [], token: String?, upload: Data? = nil) async throws -> [CLIFrame] {
+    /// The nonce of the last request `run` sent; each one is new, as the companion's are.
+    private var sent = ""
+    private func freshNonce() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+    /// Sends a request as the companion would: signed with `token` (at `date`, by default now), or unsigned without one.
+    private func run(_ bridge: CLIBridge, _ model: AppModel, _ command: String, _ arguments: [String] = [], token: String?, at date: Date = Date(),
+                     upload: Data? = nil) async throws -> [CLIFrame] {
         let companion = try Companion()
         async let frames = companion.exchange(upload: upload)
-        await bridge.handle(CLIRequest(command: command, arguments: arguments, port: companion.port, nonce: nonce, token: token), model: model)
+        sent = freshNonce()
+        let request = CLIRequest(command: command, arguments: arguments, port: companion.port, nonce: sent)
+        await bridge.handle(token.map { request.signed(with: $0, at: date) } ?? request, model: model)
         return try await frames
     }
     private func message(_ frames: [CLIFrame], _ index: Int = 0) -> CLIMessage? {
@@ -108,17 +154,23 @@ final class CLIBridgeTests: XCTestCase {
     func testPairingIsAskedForAndOnlyThePairedCompanionIsAnswered() async throws {
         let model = try demoModel()
         let bridge = CLIBridge()
+        var clock = Date()
+        bridge.now = { clock }
+        try Vault.delete(key: CLIBridge.tokenKey)
         var asked = 0
         bridge.approve = { _ in asked += 1; return false }
         let refused = try await run(bridge, model, "pair", token: nil)
         XCTAssertEqual(message(refused)?.ok, false)
-        XCTAssertNil(Prefs.defaults.string(forKey: CLIBridge.tokenKey))
+        XCTAssertNil(try Vault.read(String.self, key: CLIBridge.tokenKey))
 
+        clock += CLIBridge.pairingCooldown
         bridge.approve = { _ in asked += 1; return true }
         let paired = try await run(bridge, model, "pair", token: nil)
         let token = try XCTUnwrap(message(paired)?.token)
-        XCTAssertEqual(message(paired)?.nonce, nonce, "The answer proves which request it belongs to")
+        XCTAssertEqual(message(paired)?.nonce, sent, "The answer proves which request it belongs to")
         XCTAssertEqual(asked, 2, "The person is asked every time")
+        XCTAssertEqual(try Vault.read(String.self, key: CLIBridge.tokenKey), token, "The token is kept in the Keychain")
+        XCTAssertNil(Prefs.defaults.string(forKey: CLIBridge.legacyTokenKey), "…and not in the preferences")
 
         let stranger = try await run(bridge, model, "ls", ["demo:local:/Proyectos"], token: "otro")
         XCTAssertEqual(message(stranger)?.ok, false)
@@ -159,6 +211,97 @@ final class CLIBridgeTests: XCTestCase {
 
         let tooMuch = try await run(bridge, model, "put", ["Demo local:/Proyectos", "b.txt", "2"], token: token, upload: payload)
         XCTAssertEqual(message(tooMuch, 1)?.ok, false, "More bytes than announced are refused")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: bridge.inbox.path).count, 1, "Only the queued upload is left in the inbox")
+    }
+
+    func testAnUploadMustFitTheLimitAndTheDisk() async throws {
+        let model = try demoModel()
+        let bridge = CLIBridge()
+        bridge.inbox = try temporaryRoot().appendingPathComponent("Pasteboard", isDirectory: true)
+        bridge.approve = { _ in true }
+        bridge.freeSpace = { _ in 3_000_000_000 }
+        let pairing = try await run(bridge, model, "pair", token: nil)
+        let token = try XCTUnwrap(message(pairing)?.token)
+        func leftovers() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: bridge.inbox.path).count) ?? 0 }
+
+        let huge = try await run(bridge, model, "put", ["Demo local:/Proyectos", "enorme.bin", String(CLIBridge.uploadLimit + 1)], token: token)
+        XCTAssertEqual(message(huge)?.ok, false, "Over the hard limit")
+        XCTAssertNil(message(huge)?.awaitingUpload, "Refused before a byte is asked for")
+        let noRoom = try await run(bridge, model, "put", ["Demo local:/Proyectos", "grande.bin", "2500000000"], token: token)
+        XCTAssertEqual(message(noRoom)?.ok, false, "Would leave less than the margin free: \(message(noRoom)?.error ?? "")")
+        XCTAssertEqual(leftovers(), 0)
+
+        let short = try await run(bridge, model, "put", ["Demo local:/Proyectos", "corto.txt", "100"], token: token, upload: Data("solo esto".utf8))
+        XCTAssertEqual(message(short, 1)?.ok, false, "Fewer bytes than announced")
+        XCTAssertEqual(leftovers(), 0, "A failed upload leaves nothing behind")
+    }
+
+    func testAStaleOrRepeatedRequestIsRefused() async throws {
+        let model = try demoModel()
+        let bridge = CLIBridge()
+        bridge.approve = { _ in true }
+        let pairing = try await run(bridge, model, "pair", token: nil)
+        let token = try XCTUnwrap(message(pairing)?.token)
+        let stale = try await run(bridge, model, "accounts", token: token, at: Date().addingTimeInterval(-CLIRequest.freshness - 5))
+        XCTAssertEqual(message(stale)?.ok, false)
+        XCTAssertTrue(message(stale)?.error?.contains("hora") == true, message(stale)?.error ?? "")
+
+        // The very same link, opened twice: the second is a replay.
+        let companion = try Companion()
+        let request = CLIRequest(command: "accounts", arguments: [], port: companion.port, nonce: freshNonce()).signed(with: token)
+        async let first = companion.exchange()
+        await bridge.handle(request, model: model)
+        let firstFrames = try await first
+        XCTAssertEqual(message(firstFrames)?.ok, true)
+        async let second = companion.exchange()
+        await bridge.handle(request, model: model)
+        let secondFrames = try await second
+        let replay = message(secondFrames)
+        XCTAssertEqual(replay?.ok, false); XCTAssertNil(replay?.lines)
+    }
+
+    func testPairingCannotBeSpammed() async throws {
+        let model = try demoModel()
+        let bridge = CLIBridge()
+        var clock = Date()
+        bridge.now = { clock }
+        var asked = 0
+        var answer: CheckedContinuation<Bool, Never>?
+        bridge.approve = { _ in asked += 1; return await withCheckedContinuation { answer = $0 } }
+        let ignored = { await bridge.handle(CLIRequest(command: "pair", arguments: [], port: 1, nonce: self.freshNonce()), model: model) }
+
+        let companion = try Companion()
+        async let frames = companion.exchange()
+        let pending = Task { await bridge.handle(CLIRequest(command: "pair", arguments: [], port: companion.port, nonce: self.freshNonce()), model: model) }
+        for _ in 0..<2_000 where answer == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(asked, 1)
+        await ignored(); await ignored()
+        XCTAssertEqual(asked, 1, "One question on screen at a time")
+        answer?.resume(returning: false)
+        await pending.value
+        let refusedFrames = try await frames
+        XCTAssertEqual(message(refusedFrames)?.ok, false)
+
+        clock += CLIBridge.pairingCooldown - 1
+        await ignored()
+        XCTAssertEqual(asked, 1, "A refusal is followed by a pause")
+        clock += 1
+        bridge.approve = { _ in asked += 1; return true }
+        let paired = try await run(bridge, model, "pair", token: nil)
+        XCTAssertEqual(asked, 2); XCTAssertNotNil(message(paired)?.token)
+    }
+
+    func testAnOldTokenMovesFromThePreferencesToTheKeychain() async throws {
+        let model = try demoModel()
+        let bridge = CLIBridge()
+        try Vault.delete(key: CLIBridge.tokenKey)
+        Prefs.defaults.set("antiguo", forKey: CLIBridge.legacyTokenKey)
+        let answer = try await run(bridge, model, "accounts", token: "antiguo")
+        XCTAssertEqual(message(answer)?.ok, true, "A companion paired before the update keeps working")
+        XCTAssertNil(Prefs.defaults.string(forKey: CLIBridge.legacyTokenKey))
+        XCTAssertEqual(try Vault.read(String.self, key: CLIBridge.tokenKey), "antiguo")
+        let again = try await run(bridge, model, "accounts", token: "antiguo")
+        XCTAssertEqual(message(again)?.ok, true, "Read from the Keychain from then on")
     }
 
     func testJobsAreTheMirrors() async throws {
@@ -190,5 +333,27 @@ final class CLIBridgeTests: XCTestCase {
         XCTAssertEqual(message(ran)?.ok, true, message(ran)?.lines?.joined() ?? "")
         XCTAssertNotNil(model.jobs.job(job.id)?.lastBatchID)
         XCTAssertTrue(model.queue.items.contains { $0.batchID == model.jobs.job(job.id)?.lastBatchID })
+    }
+
+    func testAJobThatDeletesAtTheDestinationNeedsYes() async throws {
+        let model = try demoModel()
+        let bridge = CLIBridge()
+        bridge.approve = { _ in true }
+        let pairing = try await run(bridge, model, "pair", token: nil)
+        let token = try XCTUnwrap(message(pairing)?.token)
+        let folder = try temporaryRoot().appendingPathComponent("Copia", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("a.txt"))
+        let job = SavedJob(name: "Espejo", sources: [.local(folder, bookmark: nil)],
+                           destination: .remote(accountID: Account.demo.id, itemID: "root", name: "Demo", isFolder: true, location: "Demo"),
+                           options: JobOptions(deleteExtraneous: true))
+        try model.jobs.add(job)
+        let refused = try await run(bridge, model, "jobs", ["run", "Espejo"], token: token)
+        XCTAssertEqual(message(refused)?.ok, false)
+        XCTAssertTrue(message(refused)?.error?.contains("--yes") == true, message(refused)?.error ?? "")
+        XCTAssertNil(model.jobs.job(job.id)?.lastBatchID, "Nothing was queued")
+        let confirmed = try await run(bridge, model, "jobs", ["run", "Espejo", "--yes"], token: token)
+        XCTAssertEqual(message(confirmed)?.ok, true, message(confirmed)?.error ?? "")
+        XCTAssertNotNil(model.jobs.job(job.id)?.lastBatchID)
     }
 }

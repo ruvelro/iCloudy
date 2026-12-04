@@ -1,4 +1,5 @@
 import XCTest
+import FileProvider
 import UniformTypeIdentifiers
 @testable import iCloudy
 
@@ -76,5 +77,93 @@ final class FileProviderTests: XCTestCase {
         let after = try await backend.list(folder: FPItem.rootID)
         XCTAssertFalse(after.contains { $0.id == file.id })
         XCTAssertNil(FileProviderBackend(accountID: "nadie"), "Sin cuenta exportada no hay backend")
+    }
+
+    func testTheIndexFileKeepsItsNameFromOneLaunchToTheNext() {
+        // `hashValue` changed with every process; this is a constant of the identifier.
+        XCTAssertEqual(FileProviderIndex.fileName(forDomain: "g1"), "iCloudy-index-711430f6164e93803d93428bc1fab80f.json")
+        XCTAssertNotEqual(FileProviderIndex.fileName(forDomain: "g1"), FileProviderIndex.fileName(forDomain: "g2"))
+        let odd = FileProviderIndex.fileName(forDomain: "webdav:nas#ana/../x")
+        XCTAssertFalse(odd.contains("/") || odd.contains(":"), "Nada del identificador acaba en la ruta")
+    }
+
+    func testForgettingAFolderForgetsEverythingUnderIt() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("fp-index-\(UUID().uuidString)/index.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let make = { (id: String, parent: String, folder: Bool) in
+            FPItem(id: id, parentID: parent, name: id, isFolder: folder, size: nil, modified: nil, contentType: (folder ? UTType.folder : .data).identifier)
+        }
+        let index = FileProviderIndex(url: url)
+        index.remember([make("a", "root", true), make("b", "a", true), make("c", "b", false), make("d", "b", true), make("e", "d", false),
+                        make("f", "root", false), make("ab", "root", false)])
+        index.forget("a")
+        for id in ["a", "b", "c", "d", "e"] { XCTAssertNil(FileProviderIndex(url: url).item(id), "\(id) colgaba de a") }
+        XCTAssertNotNil(index.item("f")); XCTAssertNotNil(index.item("ab"), "Un identificador que empieza igual no es un hijo")
+    }
+
+    func testAnEditOnTopOfAnOlderVersionBecomesAConflictCopy() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("fp-conflict-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let demo = try DemoStore(directory: base.appendingPathComponent("demo")); demo.latency = .zero
+        let backend = FileProviderBackend(api: CloudAPI(account: .demo, demo: demo))
+        let write = { (name: String, text: String) -> URL in
+            let url = base.appendingPathComponent(name); try Data(text.utf8).write(to: url); return url
+        }
+        let uploaded = try await backend.upload(try write("v1.txt", "primera"), named: "nota.txt", in: FPItem.rootID, replacing: nil)
+        let root = try await backend.list(folder: FPItem.rootID)
+        let listed = try XCTUnwrap(root.first { $0.id == uploaded.id })
+        let seen = listed.contentVersion
+
+        // The cloud still has what the Finder last saw: the edit replaces it, and the version is the listing's.
+        guard case .replaced(let replaced) = try await backend.replaceContents(of: listed, with: try write("v2.txt", "segunda versión"), baseVersion: seen)
+        else { return XCTFail("Sin cambios en la nube no hay conflicto") }
+        let relisted = try await backend.list(folder: FPItem.rootID)
+        XCTAssertEqual(replaced.contentVersion, relisted.first { $0.id == replaced.id }?.contentVersion)
+
+        // Another edit still based on the first version: the cloud's second version stays, the edit goes beside it.
+        let outcome = try await backend.replaceContents(of: replaced, with: try write("v3.txt", "editada sobre la primera"), baseVersion: seen, host: "Mac de Ana")
+        guard case .conflict(let current, let copy) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(current?.id, replaced.id)
+        XCTAssertTrue(copy.name.hasPrefix("nota (conflicto Mac de Ana "), copy.name)
+        XCTAssertTrue(copy.name.hasSuffix(".txt"))
+        let kept = base.appendingPathComponent("kept.txt"), saved = base.appendingPathComponent("saved.txt")
+        try await backend.download(replaced, to: kept)
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "segunda versión", "Lo de la nube no se pisa")
+        try await backend.download(copy, to: saved)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "editada sobre la primera", "Ni se pierde la edición")
+
+        // The item went away meanwhile: the edit is still kept, as a copy.
+        try await backend.delete(replaced)
+        guard case .conflict(nil, let orphan) = try await backend.replaceContents(of: replaced, with: try write("v4.txt", "huérfana"), baseVersion: replaced.contentVersion)
+        else { return XCTFail("Un elemento borrado no se resucita en silencio") }
+        let afterwards = try await backend.list(folder: FPItem.rootID)
+        XCTAssertTrue(afterwards.contains { $0.id == orphan.id })
+    }
+
+    func testFinderErrorsComeFromTheKindOfFailureNotItsWords() async throws {
+        XCTAssertEqual(FileProviderErrors.code(for: CloudError.sessionExpired(nil)), .notAuthenticated)
+        XCTAssertEqual(FileProviderErrors.code(for: ServiceError(status: 401)), .notAuthenticated)
+        XCTAssertEqual(FileProviderErrors.code(for: CloudError.notFound("x")), .noSuchItem)
+        XCTAssertEqual(FileProviderErrors.code(for: ServiceError(status: 404)), .noSuchItem)
+        XCTAssertEqual(FileProviderErrors.code(for: ServiceError(status: 507)), .insufficientQuota)
+        XCTAssertEqual(FileProviderErrors.code(for: CloudError.quota("x")), .insufficientQuota)
+        XCTAssertEqual(FileProviderErrors.code(for: CloudError.conflict("x")), .filenameCollision)
+        XCTAssertEqual(FileProviderErrors.code(for: URLError(.notConnectedToInternet)), .serverUnreachable)
+        XCTAssertEqual(FileProviderErrors.code(for: ServiceError(status: 503)), .serverUnreachable)
+        XCTAssertEqual(FileProviderErrors.code(for: CancellationError()), .cannotSynchronize)
+        XCTAssertEqual(FileProviderErrors.code(for: NSFileProviderError(.noSuchItem)), .noSuchItem)
+        XCTAssertEqual(FileProviderErrors.code(for: CloudError.message("La sesión ha caducado y el archivo ya no existe")), .serverUnreachable,
+                       "Las palabras de un mensaje no deciden nada")
+        // What a provider throws for a missing item says so by its kind.
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("fp-errors-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let demo = try DemoStore(directory: base.appendingPathComponent("demo")); demo.latency = .zero
+        let backend = FileProviderBackend(api: CloudAPI(account: .demo, demo: demo))
+        let ghost = FPItem(id: "no-está", parentID: FPItem.rootID, name: "fantasma.txt", isFolder: false, size: 1, modified: nil, contentType: UTType.plainText.identifier)
+        do { try await backend.delete(ghost); XCTFail("No existe") }
+        catch { XCTAssertEqual(FileProviderErrors.code(for: error), .noSuchItem, "\(error)") }
+        do { _ = try await backend.rename(ghost, to: "otro.txt"); XCTFail("No existe") }
+        catch { XCTAssertEqual(FileProviderErrors.code(for: error), .noSuchItem, "\(error)") }
+        XCTAssertEqual(FileProviderErrors.code(for: CocoaError(.fileReadNoSuchFile)), .noSuchItem, "Un archivo que no está en el disco")
     }
 }

@@ -99,19 +99,19 @@ final class DemoStore {
     }
     func rename(_ id: String, name: String) throws {
         try check()
-        guard let entry = entries[id] else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard let entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         entries[id] = Entry(file: CloudFile(id: id, name: name, mime: entry.file.mime, size: entry.file.size, modified: Date(), webURL: nil, isFolder: entry.file.isFolder), parent: entry.parent)
         try persist()
     }
     func move(_ id: String, to parent: String) throws {
         try check()
-        guard var entry = entries[id] else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard var entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         entry.parent = parent; entries[id] = entry
         try persist()
     }
     @discardableResult func copy(_ id: String, to parent: String) throws -> String {
         try check()
-        guard let entry = entries[id] else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard let entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         let copyID = UUID().uuidString
         if !entry.file.isFolder { try FileManager.default.copyItem(at: directory.appendingPathComponent(id), to: directory.appendingPathComponent(copyID)) }
         entries[copyID] = Entry(file: CloudFile(id: copyID, name: entry.file.name, mime: entry.file.mime, size: entry.file.size, modified: Date(), webURL: nil, isFolder: entry.file.isFolder), parent: parent)
@@ -122,7 +122,7 @@ final class DemoStore {
     /// Moves the entry to the demo's own bin, from where it can be restored or purged like in a real cloud.
     func trash(_ id: String) throws {
         try check()
-        guard var entry = entries[id] else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard var entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         guard entry.trashedFrom == nil else { throw CloudError.message(L("Ese elemento ya está en la papelera.")) }
         entry.trashedFrom = entry.parent; entries[id] = entry
         try persist()
@@ -130,7 +130,7 @@ final class DemoStore {
     /// Puts a binned entry back where it was, or at the root when that folder is gone too.
     func restore(_ id: String) throws {
         try check()
-        guard var entry = entries[id] else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard var entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         guard let origin = entry.trashedFrom else { throw CloudError.message(L("Ese elemento no está en la papelera.")) }
         let parentAlive = origin == "root" || (entries[origin].map { !isTrashed($0.file.id) } ?? false)
         entry.parent = parentAlive ? origin : "root"; entry.trashedFrom = nil; entries[id] = entry
@@ -139,7 +139,7 @@ final class DemoStore {
     /// Removes the entry and its descendants for good, from the bin or straight from the tree.
     func deletePermanently(_ id: String) throws {
         try check()
-        guard entries[id] != nil else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard entries[id] != nil else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         var pending = [id]
         while let current = pending.popLast() {
             pending += entries.values.filter { $0.parent == current }.map(\.file.id)
@@ -156,12 +156,12 @@ final class DemoStore {
     private var shares: [String: [SharePermission]] = [:]
     func permissions(_ id: String) throws -> [SharePermission] {
         try check()
-        guard entries[id] != nil else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard entries[id] != nil else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         return [SharePermission(id: "owner", name: L("Tú"), email: "demo@icloudy.invalid", role: nil, isOwner: true)] + (shares[id] ?? [])
     }
     func share(_ id: String, with recipient: String, role: ShareRole) throws {
         try check()
-        guard entries[id] != nil else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard entries[id] != nil else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         shares[id, default: []].removeAll { $0.email == recipient }
         shares[id, default: []].append(SharePermission(id: recipient, name: recipient, email: recipient, role: role))
     }
@@ -171,7 +171,7 @@ final class DemoStore {
     }
     func publicLink(_ id: String) throws -> URL {
         try check()
-        guard entries[id] != nil else { throw CloudError.message(L("El archivo demo ya no existe.")) }
+        guard entries[id] != nil else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         return URL(string: "https://demo.icloudy.invalid/share/\(id)")!
     }
     private func persist() throws { try LocalStore.save(StoreEnvelope(entries), to: indexURL) }
