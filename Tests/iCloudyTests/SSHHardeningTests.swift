@@ -117,6 +117,22 @@ final class SSHHardeningTests: XCTestCase {
         catch let error as SSHTransport.HostKeyChanged { XCTAssertEqual(error.offered, SSHHostKey.fingerprint(other.hostKeyBlob)) }
     }
 
+    func testThePinnedKeysAlgorithmIsAskedForFirst() async throws {
+        // A server that gains an ed25519 key next to the RSA or ECDSA one it had would otherwise negotiate the new one,
+        // and the pinned key, still valid, was reported as changed: the scary warning for nothing.
+        let fake = try server()
+        let ecdsa = P256.Signing.PrivateKey().publicKey
+        var pinned = SSHWriter(); pinned.string("ecdsa-sha2-nistp256"); pinned.string("nistp256"); pinned.string(ecdsa.x963Representation)
+        do { try await transport(fake, expected: pinned.data).connect(); XCTFail("Este servidor no tiene la clave fijada") }
+        catch { XCTAssertTrue(error is SSHTransport.HostKeyChanged, "\(error)") }
+        XCTAssertEqual(fake.clientHostKeyAlgorithms.first, "ecdsa-sha2-nistp256", "\(fake.clientHostKeyAlgorithms)")
+        XCTAssertEqual(Set(fake.clientHostKeyAlgorithms), Set(SSHAlgorithms.hostKeys), "Las demás se siguen ofreciendo")
+
+        let fresh = try server()
+        try await transport(fresh).connect()
+        XCTAssertEqual(fresh.clientHostKeyAlgorithms, SSHAlgorithms.hostKeys, "Sin clave fijada, el orden de siempre")
+    }
+
     // MARK: - The pin in the Keychain
 
     @MainActor func testSigningInAsksAboutTheKeyAndKeepsThePinInTheKeychainOnly() async throws {

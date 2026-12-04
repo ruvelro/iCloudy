@@ -157,20 +157,29 @@ class CloudSession {
             try expireIfScopeMissing(answered.1, answered.0)
             return answered
         }
-        // A self-hosted server asking for Digest of an account that cannot answer it (one signed in with a token) is
-        // not rejecting the password. Calling that an expired session sent people to re-type credentials that were
-        // right all along.
-        if account.cloud.isSelfHosted, (response as? HTTPURLResponse)?.statusCode == 401,
-           let challenge = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased(),
-           challenge.contains("digest"), !challenge.contains("basic") {
-            throw CloudError.message(L("Este servidor pide autenticación Digest, y esta cuenta está conectada con un token. Vuelve a conectarla con usuario y contraseña."))
-        }
         try expireIfScopeMissing(response, data)
-        guard (response as? HTTPURLResponse)?.statusCode == 401, tokenProvider == nil else { return (data, response) }
-        request.setValue(account.cloud.authorizationScheme + " " + (try await token(force: true)), forHTTPHeaderField: "Authorization")
+        guard let renewed = try await renewedAuthorization(after: response) else { return (data, response) }
+        request.setValue(renewed, forHTTPHeaderField: "Authorization")
         let (retriedData, retriedResponse) = try await session.data(for: request, delegate: RedirectGuard.shared)
         if (retriedResponse as? HTTPURLResponse)?.statusCode == 401 { expireSession(); throw CloudError.sessionExpired(nil) }
         return (retriedData, retriedResponse)
+    }
+
+    /// What `send` makes of a 401 that no challenge answered, for callers that send by other means (WebDAV's PUT
+    /// streams from the file): the renewed `Authorization` to repeat the request with once, or nil when `response`
+    /// is not such a refusal. A credential that cannot be renewed, like a self-hosted password, expires the session
+    /// here instead of surfacing as a bare HTTP 401.
+    func renewedAuthorization(after response: URLResponse) async throws -> String? {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 401 else { return nil }
+        // A self-hosted server asking for Digest of an account that cannot answer it (one signed in with a token) is
+        // not rejecting the password. Calling that an expired session sent people to re-type credentials that were
+        // right all along.
+        if account.cloud.isSelfHosted, let challenge = http.value(forHTTPHeaderField: "WWW-Authenticate")?.lowercased(),
+           challenge.contains("digest"), !challenge.contains("basic") {
+            throw CloudError.message(L("Este servidor pide autenticación Digest, y esta cuenta está conectada con un token. Vuelve a conectarla con usuario y contraseña."))
+        }
+        guard tokenProvider == nil else { return nil }
+        return account.cloud.authorizationScheme + " " + (try await token(force: true))
     }
 
     /// A token granted without a scope the app needs fails every request the same way, and renewing it brings back
@@ -189,23 +198,32 @@ class CloudSession {
     /// A rate limit usually means the request was never processed, and a 5xx may have been applied before the failure
     /// came back. Neither is worth betting a duplicate on: a gateway can answer 429 after the origin already acted,
     /// so both are repeated only for methods that do the same thing twice as they do once. `repeatable` is for the
-    /// calls that are reads despite being POSTs, which is most of Dropbox's API.
-    static func retryDelay(_ response: URLResponse?, method: String, attempt: Int, repeatable: Bool = false) -> Double? {
+    /// calls that are reads despite being POSTs, which is most of Dropbox's API, and for the PATCHes whose caller
+    /// knows them to be idempotent (a rename, a move): a PATCH in general is not, so it is not repeated by default.
+    ///
+    /// `onlyRefusals` repeats the request after a 429 or a 503 alone, whatever the method: the answers by which a
+    /// server says it did not take the request (a rate limit, a Nextcloud in maintenance). WebDAV's MKCOL, MOVE and
+    /// COPY with `Overwrite: F` use it, since a repeat of one that did land is refused rather than applied twice.
+    static func retryDelay(_ response: URLResponse?, method: String, attempt: Int, repeatable: Bool = false, onlyRefusals: Bool = false) -> Double? {
         guard let http = response as? HTTPURLResponse else { return nil }
-        let idempotent = repeatable || ["GET", "HEAD", "PUT", "DELETE", "PATCH"].contains(method.uppercased())
-        guard idempotent, http.statusCode == 429 || [500, 502, 503, 504].contains(http.statusCode) else { return nil }
+        if onlyRefusals {
+            guard http.statusCode == 429 || http.statusCode == 503 else { return nil }
+        } else {
+            let idempotent = repeatable || ["GET", "HEAD", "PUT", "DELETE"].contains(method.uppercased())
+            guard idempotent, http.statusCode == 429 || [500, 502, 503, 504].contains(http.statusCode) else { return nil }
+        }
         return RetryAfter.delay(announced: RetryAfter.seconds(http), attempt: attempt)
     }
 
     /// `send` under the same retry policy as `json`, for callers that read the answer themselves (WebDAV's
     /// multistatus, for instance). The last answer is returned as it came, so the caller still validates it.
-    func sendRetrying(_ request: inout URLRequest, repeatable: Bool = false) async throws -> (Data, URLResponse) {
+    func sendRetrying(_ request: inout URLRequest, repeatable: Bool = false, onlyRefusals: Bool = false) async throws -> (Data, URLResponse) {
         let method = request.httpMethod ?? "GET"
         var attempt = 0
         while true {
             try Task.checkCancellation()
             let (data, response) = try await send(&request)
-            guard attempt < 3, let delay = Self.retryDelay(response, method: method, attempt: attempt, repeatable: repeatable) else {
+            guard attempt < 3, let delay = Self.retryDelay(response, method: method, attempt: attempt, repeatable: repeatable, onlyRefusals: onlyRefusals) else {
                 return (data, response)
             }
             attempt += 1
@@ -261,12 +279,13 @@ class CloudSession {
         return (retriedBody, retriedResponse)
     }
 
-    func json(_ url: URL, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+    /// `repeatable` as in `retryDelay`: a PATCH is repeated after a 429 or a 5xx only when the caller says it may be.
+    func json(_ url: URL, method: String = "GET", body: [String: Any]? = nil, repeatable: Bool = false) async throws -> [String: Any] {
         var request = try await request(url, method: method, body: body)
         for attempt in 0..<4 {
             try Task.checkCancellation()
             let (data, response) = try await send(&request)
-            if attempt < 3, let delay = Self.retryDelay(response, method: method, attempt: attempt) {
+            if attempt < 3, let delay = Self.retryDelay(response, method: method, attempt: attempt, repeatable: repeatable) {
                 Diagnostics.retrying(account, method: method, url: url, status: (response as? HTTPURLResponse)?.statusCode, attempt: attempt + 1, delay: delay)
                 try await Task.sleep(for: .seconds(delay))
                 continue

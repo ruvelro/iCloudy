@@ -115,10 +115,18 @@ final class TokenTests: XCTestCase {
         XCTAssertNil(CloudSession.retryDelay(response(503), method: "POST", attempt: 0))
         XCTAssertNotNil(CloudSession.retryDelay(response(429), method: "POST", attempt: 0, repeatable: true), "Salvo que sea una lectura")
         XCTAssertNotNil(CloudSession.retryDelay(response(503), method: "POST", attempt: 0, repeatable: true))
-        for method in ["GET", "PUT", "DELETE", "PATCH"] {
+        for method in ["GET", "PUT", "DELETE"] {
             XCTAssertNotNil(CloudSession.retryDelay(response(429), method: method, attempt: 0), method)
             XCTAssertNotNil(CloudSession.retryDelay(response(503), method: method, attempt: 0), method)
         }
+        // A PATCH may append or increment; only the callers that know theirs is a rename or a move opt in.
+        XCTAssertNil(CloudSession.retryDelay(response(503), method: "PATCH", attempt: 0), "Un PATCH no es idempotente por definición")
+        XCTAssertNotNil(CloudSession.retryDelay(response(503), method: "PATCH", attempt: 0, repeatable: true))
+        // MKCOL, MOVE and COPY: again after a refusal, never after a failure that may have been applied.
+        XCTAssertNotNil(CloudSession.retryDelay(response(429), method: "MOVE", attempt: 0, onlyRefusals: true))
+        XCTAssertNotNil(CloudSession.retryDelay(response(503), method: "MKCOL", attempt: 0, onlyRefusals: true))
+        XCTAssertNil(CloudSession.retryDelay(response(500), method: "COPY", attempt: 0, onlyRefusals: true))
+        XCTAssertNil(CloudSession.retryDelay(response(502), method: "PUT", attempt: 0, onlyRefusals: true), "Restringe también a los idempotentes")
         XCTAssertNil(CloudSession.retryDelay(response(404), method: "GET", attempt: 0))
         XCTAssertNil(CloudSession.retryDelay(response(200), method: "GET", attempt: 0))
         XCTAssertNil(CloudSession.retryDelay(nil, method: "GET", attempt: 0))
@@ -142,7 +150,7 @@ final class TokenTests: XCTestCase {
         }
         let api = client(store)
         // A rename is a PATCH: repeating it leaves the same name, so it is safe to wait and ask again.
-        let result = try await api.json(URL(string: "https://www.googleapis.com/drive/v3/files/abc")!, method: "PATCH", body: ["name": "x"])
+        let result = try await api.json(URL(string: "https://www.googleapis.com/drive/v3/files/abc")!, method: "PATCH", body: ["name": "x"], repeatable: true)
         XCTAssertEqual(result["ok"] as? Bool, true)
         XCTAssertEqual(attempts, 2)
 
