@@ -15,20 +15,21 @@ extension ExplorerView {
         return Table(of: CloudFile.self, selection: model.selection(inPane: pane), sortOrder: model.sortOrder(inPane: pane),
                      columnCustomization: Bindable(model.explorer).columns) {
             TableColumn("Nombre", value: \.name) { file in
+                let facts = RowFacts(model, file, in: tab)
                 HStack(spacing: 8) {
                     // Folders carry no cloud/Mac badge: iCloudy cannot claim that everything inside is present and
                     // current. A folder kept offline is the exception, because then the refresh does know.
                     Group {
-                        FileStateBadge(file: file, local: model.localStatus(file, in: tab), offline: model.offlineStatus(file, in: tab))
+                        FileStateBadge(file: file, local: facts.local, offline: facts.offline)
                     }.frame(width: 15)
                     FileIcon(file: file)
                     Text(file.name).lineLimit(1)
-                    if model.isFavorite(file, in: tab) { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
+                    if facts.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
                 }.padding(.vertical, 5)
                     // VoiceOver reads the row as its name, with what the badges say as its value.
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(file.name)
-                    .accessibilityValue(rowStatus(file, in: tab))
+                    .accessibilityValue(rowStatus(file, facts))
                     .overlay { if file.isFolder { MiddleClick { model.openInNewTab(file) } } }
                     .paneDragSource { model.paneDragProvider(for: file, pane: pane) }
             }.width(min: 200, ideal: 320)
@@ -96,23 +97,26 @@ extension ExplorerView {
 
     func fileBrowser(_ pane: Int) -> some View {
         let tab = model.tab(inPane: pane)
+        // Looked up once per listing rather than once per cell.
+        let account = model.account(of: tab)
         return Group {
             if tab.viewMode == "grid" {
                 ScrollViewReader { scroller in
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 16)], spacing: 18) {
                         ForEach(tab.visibleFiles) { file in
+                            let facts = RowFacts(model, file, in: tab)
                             VStack(spacing: 10) {
-                                ThumbnailIcon(file: file, account: model.account(of: tab), store: model.thumbnails, size: 42)
+                                ThumbnailIcon(file: file, account: account, store: model.thumbnails, size: 42)
                                     .overlay(alignment: .bottomTrailing) {
-                                        if !file.isFolder || model.offlineStatus(file, in: tab) != nil {
-                                            FileStateBadge(file: file, local: model.localStatus(file, in: tab), offline: model.offlineStatus(file, in: tab), size: 14)
+                                        if !file.isFolder || facts.offline != nil {
+                                            FileStateBadge(file: file, local: facts.local, offline: facts.offline, size: 14)
                                                 .background(Circle().fill(.background).padding(-1))
                                                 .offset(x: 8, y: 2)
                                         }
                                     }
                                 Text(file.name).font(.callout).lineLimit(2).multilineTextAlignment(.center)
-                                if model.isFavorite(file, in: tab) { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
+                                if facts.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
                             }.frame(maxWidth: .infinity).frame(height: 130).padding(8)
                                 .background(tab.selection.contains(file.id) ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 10))
                                 .contentShape(Rectangle())
@@ -134,7 +138,7 @@ extension ExplorerView {
                                 .overlay { if file.isFolder { MiddleClick { model.openInNewTab(file) } } }
                                 .paneDragSource { model.paneDragProvider(for: file, pane: pane) }
                                 .accessibilityLabel(file.name)
-                                .accessibilityValue(rowStatus(file, in: tab))
+                                .accessibilityValue(rowStatus(file, facts))
                                 .accessibilityHint(file.isFolder ? L("Doble clic o Intro para abrir la carpeta") : L("Espacio para la vista previa"))
                                 .accessibilityAddTraits(tab.selection.contains(file.id) ? [.isSelected, .isButton] : .isButton)
                                 .id(file.id)
@@ -217,11 +221,26 @@ extension ExplorerView {
     }
 
     /// What a row's badges and star say, in words: «Carpeta, Disponible sin conexión, favorito».
-    func rowStatus(_ file: CloudFile, in tab: BrowserState) -> String {
+    func rowStatus(_ file: CloudFile, _ facts: RowFacts) -> String {
         var parts = [file.isFolder ? L("Carpeta") : file.kindDescription]
-        let status = model.statusDescription(file, in: tab)
-        if !status.isEmpty { parts.append(status) }
-        if model.isFavorite(file, in: tab) { parts.append(L("favorito")) }
+        if !facts.status.isEmpty { parts.append(facts.status) }
+        if facts.favorite { parts.append(L("favorito")) }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// What a cell shows about a file besides its name, asked of the indexes once per cell. The badge, the star and the
+/// VoiceOver value each used to ask again, some of them twice.
+@MainActor
+struct RowFacts {
+    let local: LocalCopyStatus
+    let offline: OfflineStatus?
+    let favorite: Bool
+    let status: String
+    init(_ model: AppModel, _ file: CloudFile, in tab: BrowserState) {
+        local = model.localStatus(file, in: tab)
+        offline = model.offlineStatus(file, in: tab)
+        favorite = model.isFavorite(file, in: tab)
+        status = model.statusDescription(file, in: tab, local: local, offline: offline)
     }
 }

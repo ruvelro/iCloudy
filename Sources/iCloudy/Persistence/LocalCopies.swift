@@ -83,10 +83,29 @@ final class LocalCopyIndex {
     var flushDelay: Duration = .seconds(2)
     private var dirty = false
     private var flushTask: Task<Void, Never>?
+    /// Why the stored index could not be read, said once when the app starts.
+    @ObservationIgnored private(set) var loadError: String?
+    /// A background write that failed. Also kept in the diagnostics log.
+    @ObservationIgnored var saveFailed: ((String) -> Void)?
+    /// Past this many entries, the index looks for copies whose file is gone, once and again each time it grows half
+    /// as much again. Nothing else ever removes an entry whose folder is not on screen.
+    var pruneThreshold = 2_000
+    /// The ceiling once those are gone: past it the oldest entries are forgotten. Their files are left alone.
+    var maxEntries = 20_000
+    @ObservationIgnored private var prunedAt = 0
+    @ObservationIgnored private var pruning: Task<Void, Never>?
 
     init(storeURL: URL = LocalStore.directory.appendingPathComponent("local-copies.json")) {
         self.storeURL = storeURL
-        copies = Snapshot.read(from: storeURL)
+        do { copies = try Snapshot.read(from: storeURL) }
+        catch {
+            // Starting empty is fine; writing that empty index over bytes a later version might read is not.
+            let kept = try? LocalStore.setAside(storeURL)
+            loadError = L("No se pudo leer qué archivos tienes en el Mac: \(error.localizedDescription) Las marcas verdes empiezan vacías.")
+                + (kept.map { " " + L("El archivo original se conserva en \($0.path).") } ?? "")
+            Diagnostics.record(DiagnosticRecord(.error, stage: DiagnosticStage.store, error: error, message: "local-copies.json unreadable; set aside"))
+        }
+        pruneIfNeeded()
     }
     nonisolated static func key(accountID: String, fileID: String) -> String { accountID + "\u{1F}" + fileID }
 
@@ -109,6 +128,7 @@ final class LocalCopyIndex {
         }
         copies[copy.id] = copy; unavailable.remove(copy.id)
         persist(coalesce: true)
+        pruneIfNeeded()
     }
     func forget(accountID: String, fileID: String) {
         copies[Self.key(accountID: accountID, fileID: fileID)] = nil
@@ -146,6 +166,27 @@ final class LocalCopyIndex {
             self.persist()
         }
     }
+    /// Forgets the copies whose file is gone, in the background, when the index has grown past what it held at the
+    /// last pass; then, if still above `maxEntries`, the oldest. An entry changed meanwhile is left as it is.
+    func pruneIfNeeded() {
+        guard pruning == nil, copies.count > max(pruneThreshold, prunedAt + prunedAt / 2) else { return }
+        let candidates = Array(copies.values)
+        pruning = Task { [weak self] in
+            let gone = (try? await blockingIO { candidates.filter { if case .missing = Self.resolve($0) { return true } else { return false } } }) ?? []
+            guard let self else { return }
+            for copy in gone where copies[copy.id] == copy { copies[copy.id] = nil; unavailable.remove(copy.id) }
+            if copies.count > maxEntries {
+                for copy in copies.values.sorted(by: { $0.savedAt < $1.savedAt }).prefix(copies.count - maxEntries) {
+                    copies[copy.id] = nil; unavailable.remove(copy.id)
+                }
+            }
+            prunedAt = copies.count
+            pruning = nil
+            persist()
+        }
+    }
+    /// Waits for a pass of `pruneIfNeeded` under way. For tests.
+    func settlePruning() async { await pruning?.value }
     enum Resolution { case available(LocalCopy), missing, unavailable }
     nonisolated static func resolve(_ copy: LocalCopy) -> Resolution {
         var updated = copy
@@ -223,7 +264,12 @@ final class LocalCopyIndex {
         dirty = false
         write()
     }
-    private func write() { Snapshot.write(copies, to: storeURL) }
+    private func write() {
+        Snapshot.write(copies, to: storeURL) { [weak self] error in
+            Diagnostics.record(DiagnosticRecord(.error, stage: DiagnosticStage.store, error: error, message: "local-copies.json not written"))
+            self?.saveFailed?(L("No se pudo guardar qué archivos tienes en el Mac: \(error.localizedDescription)"))
+        }
+    }
 }
 
 /// What the index looks like on disk.
@@ -245,9 +291,12 @@ private struct Snapshot: Codable {
     private static func digest(_ data: Data) -> String {
         String(data.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1)) &* 1099511628211 }, radix: 16)
     }
-    static func read(from url: URL) -> [String: LocalCopy] {
+    /// Empty when there is no file. Throws when there is one and neither shape reads it.
+    static func read(from url: URL) throws -> [String: LocalCopy] {
         // A file written before bookmarks were shared is a plain array; both shapes are accepted.
-        if let snapshot = (try? LocalStore.read(StoreEnvelope<Snapshot>.self, from: url))?.items, !snapshot.copies.isEmpty {
+        let current = Result { try LocalStore.read(StoreEnvelope<Snapshot>.self, from: url) }
+        if case .success(let envelope) = current {
+            guard let snapshot = envelope?.items, !snapshot.copies.isEmpty else { return [:] }
             let restored = snapshot.copies.map { entry in
                 LocalCopy(accountID: entry.accountID, fileID: entry.fileID, name: entry.name, path: entry.path,
                           bookmark: entry.bookmark ?? entry.bookmarkID.flatMap { snapshot.bookmarks[$0] },
@@ -256,10 +305,10 @@ private struct Snapshot: Codable {
             }
             return Dictionary(restored.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         }
-        let legacy = (try? LocalStore.read([LocalCopy].self, from: url)) ?? []
+        guard let legacy = try? LocalStore.read([LocalCopy].self, from: url) else { _ = try current.get(); return [:] }
         return Dictionary(legacy.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
     }
-    static func write(_ copies: [String: LocalCopy], to url: URL) {
+    static func write(_ copies: [String: LocalCopy], to url: URL, failed: @escaping @MainActor @Sendable (Error) -> Void) {
         var snapshot = Snapshot()
         for copy in copies.values {
             var id: String?
@@ -273,7 +322,7 @@ private struct Snapshot: Codable {
                                          remoteModified: copy.remoteModified, savedAt: copy.savedAt,
                                          origin: copy.origin.rawValue))
         }
-        StoreWriter.shared.later(StoreEnvelope(snapshot), to: url)
+        StoreWriter.shared.later(StoreEnvelope(snapshot), to: url, failed: failed)
     }
 }
 

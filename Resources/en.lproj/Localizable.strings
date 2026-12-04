@@ -2420,3 +2420,5 @@
 "La línea de órdenes no sube archivos de más de 10 GB. Súbelo desde la ventana de iCloudy." = "The command line does not upload files over 10 GB. Upload it from the iCloudy window.";
 "No hay espacio suficiente en este Mac para preparar esa subida." = "There is not enough space on this Mac to prepare that upload.";
 "«%@» envía a la papelera del destino lo que ya no está en el origen. Para ejecutarlo desde la línea de órdenes, añade --yes." = "“%@” sends to the destination's trash what is no longer at the source. To run it from the command line, add --yes.";
+"No se pudo leer qué archivos tienes en el Mac: %@ Las marcas verdes empiezan vacías." = "Which files you have on this Mac could not be read: %@ The green marks start empty.";
+"No se pudo guardar qué archivos tienes en el Mac: %@" = "Which files you have on this Mac could not be saved: %@";

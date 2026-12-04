@@ -59,6 +59,8 @@ final class TransferHistory: ObservableObject {
     let storeURL: URL
     /// Newest first; older entries fall off so the file stays small.
     var limit = 200
+    /// See `recentBytesPerDay`.
+    var dailyMemo: (key: DailyKey, days: [Day])?
 
     init(storeURL: URL = LocalStore.directory.appendingPathComponent("history.json")) {
         self.storeURL = storeURL

@@ -19,9 +19,20 @@ struct TransferPanel: View {
     /// keeps the list below it still when the tab changes; the measurement lives in a test.
     static let sectionBarHeight: CGFloat = 20
 
-    private var active: [Transfer] { queue.items.filter { !$0.finished } }
-    private var completed: [Transfer] { queue.items.filter { $0.state == .completed } }
-    private var errored: [Transfer] { queue.items.filter { errorFilter.matches($0.state) } }
+    /// The three lists, split in one pass per body. They were three filters each read several times per body, and
+    /// the body runs on every progress tick of every job.
+    private struct Lists {
+        var active: [Transfer] = [], completed: [Transfer] = [], errored: [Transfer] = []
+        var anyMoving = false
+        init(_ items: [Transfer], errors filter: TransferErrorFilter) {
+            for item in items {
+                if !item.finished { active.append(item) }
+                if item.state == .completed { completed.append(item) }
+                if filter.matches(item.state) { errored.append(item) }
+                if [.running, .queued].contains(item.state) { anyMoving = true }
+            }
+        }
+    }
     private var historyEntries: [HistoryEntry] {
         guard historyFilter == .today else { return history.entries }
         let today = Calendar.current.startOfDay(for: Date())
@@ -29,6 +40,7 @@ struct TransferPanel: View {
     }
 
     var body: some View {
+        let lists = Lists(queue.items, errors: errorFilter)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Transferencias").font(.headline)
@@ -42,15 +54,15 @@ struct TransferPanel: View {
             }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             // Every tab owns the row under it: what it is counting or filtering, and its own broom. Clearing one
             // list never touches another, which is the whole point of having taken them apart.
-            sectionBar.frame(height: Self.sectionBarHeight)
+            sectionBar(lists).frame(height: Self.sectionBarHeight)
             if tab == .active, let hold = queue.hold {
                 // Why nothing moves, once for the whole list rather than only on each paused card.
                 Label(hold.detail(window: queue.policy.window), systemImage: hold.symbol)
                     .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if tab == .active, queue.speed.samples.count > 1, queue.speed.peak > 0 { SpeedChart(speed: queue.speed) }
-            if tab == .history, !history.entries.isEmpty { DailyBytesChart(days: history.bytesPerDay(), height: 56) }
-            content.frame(maxHeight: .infinity)
+            if tab == .history, !history.entries.isEmpty { DailyBytesChart(days: history.recentBytesPerDay(), height: 56) }
+            content(lists).frame(maxHeight: .infinity)
             if let message = queue.persistenceError ?? (tab == .history ? history.persistenceError : nil) {
                 HStack(alignment: .top) {
                     Text(message).foregroundStyle(.red).font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -66,7 +78,7 @@ struct TransferPanel: View {
             .background(.quaternary.opacity(0.4))
             .sheet(isPresented: $showHistory) { TransferHistoryView(model: model, history: history) }
             .confirmationDialog("¿Cancelar las transferencias en curso?", isPresented: $confirmCancelActive, titleVisibility: .visible) {
-                Button("Cancelar \(active.count) y vaciar la lista", role: .destructive) { queue.cancelActive() }
+                Button("Cancelar \(lists.active.count) y vaciar la lista", role: .destructive) { queue.cancelActive() }
                 Button("Dejarlas como están", role: .cancel) {}
             } message: {
                 Text("Se detiene lo que está en marcha y se quitan también las que esperan o están en pausa. Lo ya subido o descargado se conserva; lo que quedaba a medias habrá que empezarlo de nuevo.")
@@ -74,7 +86,8 @@ struct TransferPanel: View {
     }
 
     /// A narrow column, so the actions are icons with their names in the tooltip rather than a row of links.
-    @ViewBuilder private var sectionBar: some View {
+    @ViewBuilder private func sectionBar(_ lists: Lists) -> some View {
+        let active = lists.active, completed = lists.completed, errored = lists.errored
         HStack(spacing: 6) {
             switch tab {
             case .active:
@@ -85,7 +98,7 @@ struct TransferPanel: View {
                 Button { queue.pauseAll() } label: { Image(systemName: "pause.circle") }
                     .accessibilityLabel("Pausar todas las transferencias")
                     .buttonStyle(.borderless).help("Pausar todas")
-                    .disabled(!queue.items.contains { [.running, .queued].contains($0.state) })
+                    .disabled(!lists.anyMoving)
                 broom(L("Cancelar y quitar todo lo que hay en curso"), enabled: !active.isEmpty) { confirmCancelActive = true }
             case .done:
                 Text(tally(completed.count, L("1 finalizada"), L("\(completed.count) finalizadas"), L("Nada finalizado")))
@@ -118,7 +131,8 @@ struct TransferPanel: View {
         }.font(.caption2).foregroundStyle(.secondary)
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(_ lists: Lists) -> some View {
+        let active = lists.active, completed = lists.completed, errored = lists.errored
         switch tab {
         case .active:
             queueList(active, reorderable: true).overlay {

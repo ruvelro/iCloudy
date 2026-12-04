@@ -270,7 +270,7 @@ final class TransferTests: XCTestCase {
 
         queue.clearCancelled()
         XCTAssertEqual(queue.items.map(\.state), [.completed, .failed], "Limpiar las canceladas deja la que falló")
-        queue.clearErrored()
+        queue.clearErrored(); TransferQueue.waitForScratchCleanup()
         XCTAssertEqual(queue.items.map(\.state), [.completed], "Y el botón sin filtro se lleva las dos mitades")
     }
 
@@ -462,7 +462,7 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(queue.items.first?.state, .failed, "Sin cuenta de destino la transferencia falla")
         try FileManager.default.createDirectory(at: job.localURL, withIntermediateDirectories: true)
         try Data("restos".utf8).write(to: job.localURL.appendingPathComponent("a-medias.bin"))
-        queue.clearErrored()
+        queue.clearErrored(); TransferQueue.waitForScratchCleanup()
         XCTAssertTrue(queue.items.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: job.localURL.path), "Y no deja su carpeta temporal atrás")
     }

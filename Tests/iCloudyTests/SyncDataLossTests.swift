@@ -180,7 +180,7 @@ final class SyncDataLossTests: XCTestCase {
         let leftover = queue.scratchRoot.appendingPathComponent(UUID().uuidString)
         try write("en tránsito", to: pair.appendingPathComponent("staged"))
         try write("de un cierre inesperado", to: leftover.appendingPathComponent("staged"))
-        queue.cleanScratch()
+        queue.cleanScratch(); TransferQueue.waitForScratchCleanup()
         XCTAssertTrue(FileManager.default.fileExists(atPath: pair.appendingPathComponent("staged").path), "A pair in the middle of a copy keeps its bytes")
         XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path), "A job's leftover still goes")
     }
