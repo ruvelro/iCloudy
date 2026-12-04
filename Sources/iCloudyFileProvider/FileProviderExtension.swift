@@ -33,7 +33,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         self.domain = domain
         let manager = NSFileProviderManager(for: domain)
         let base = (try? manager?.temporaryDirectoryURL()) ?? FileManager.default.temporaryDirectory
-        index = FileProviderIndex(url: base.deletingLastPathComponent().appendingPathComponent("iCloudy-index-\(domain.identifier.rawValue.hashValue).json"))
+        index = FileProviderIndex(url: base.deletingLastPathComponent().appendingPathComponent(FileProviderIndex.fileName(forDomain: domain.identifier.rawValue)))
         slot = BackendSlot()
         super.init()
     }
@@ -120,6 +120,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             completionHandler(nil, [], false, NSFileProviderError(.noSuchItem)); return Progress()
         }
         let newName = item.filename, newParent = Self.identifier(item.parentItemIdentifier)
+        let baseContent = version.contentVersion
         let reply = FinderCallback(completionHandler)
         return run { [self] in
             var current = original
@@ -128,9 +129,23 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if changedFields.contains(.filename), newName != current.name { current = try await backend.rename(current, to: newName) }
                 if changedFields.contains(.parentItemIdentifier), newParent != current.parentID { current = try await backend.move(current, to: newParent) }
                 if changedFields.contains(.contents), let newContents, !current.isFolder {
-                    current = try await backend.upload(newContents, named: current.name, in: current.parentID, replacing: current.id)
+                    // Written over the cloud's copy only if that copy is still the one the edit started from; see
+                    // `FileProviderBackend.replaceContents`.
+                    switch try await backend.replaceContents(of: current, with: newContents, baseVersion: baseContent) {
+                    case .replaced(let replaced): current = replaced
+                    case .conflict(let remote, let copy):
+                        index.remember([copy])
+                        let parent = copy.parentID == FPItem.rootID ? NSFileProviderItemIdentifier.rootContainer : NSFileProviderItemIdentifier(copy.parentID)
+                        try? await NSFileProviderManager(for: domain)?.signalEnumerator(for: parent)
+                        guard let remote else {
+                            index.forget(identifier)
+                            throw NSFileProviderError(.noSuchItem)
+                        }
+                        // The cloud's version, whose different content version makes the Finder fetch it again.
+                        current = remote
+                    }
                 }
-                index.forget(identifier)
+                if current.id != identifier { index.forget(identifier) }
                 index.remember([current])
                 reply.value(FileProviderItem(current), [], false, nil)
             } catch { reply.value(nil, [], false, Self.translate(error)) }
@@ -155,13 +170,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         return FolderEnumerator(extension: self, folder: Self.identifier(containerItemIdentifier))
     }
 
+    /// The Finder's error for a failure, chosen by its kind (`FileProviderErrors`), never by its text.
     static func translate(_ error: Error) -> Error {
         if error is NSFileProviderError { return error }
-        if (error as? CancellationError) != nil { return NSFileProviderError(.cannotSynchronize) }
-        let text = error.localizedDescription.lowercased()
-        if text.contains("caducado") || text.contains("expired") || text.contains("vuelve a conectar") { return NSFileProviderError(.notAuthenticated) }
-        if text.contains("no existe") || text.contains("no encuentra") || text.contains("ya no está") { return NSFileProviderError(.noSuchItem) }
-        return NSFileProviderError(.serverUnreachable)
+        return NSFileProviderError(FileProviderErrors.code(for: error))
     }
 }
 
@@ -222,7 +234,6 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
                         : [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
     }
     var itemVersion: NSFileProviderItemVersion {
-        let stamp = Data(("\(record.size ?? -1)|\(record.modified?.timeIntervalSince1970 ?? 0)").utf8)
-        return NSFileProviderItemVersion(contentVersion: stamp, metadataVersion: Data(record.name.utf8))
+        NSFileProviderItemVersion(contentVersion: record.contentVersion, metadataVersion: Data(record.name.utf8))
     }
 }

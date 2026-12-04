@@ -82,13 +82,13 @@ extension OneDriveProvider {
     func canVerifyDownload(of file: CloudFile) -> Bool { !Self.sharePointRewrites(file, driveID: account.driveID) }
 
     func rename(file: CloudFile, name: String) async throws {
-        _ = try await json(URL(string: "\(graphDrive)/items/" + Self.segment(file.id))!, method: "PATCH", body: ["name": name])
+        _ = try await json(URL(string: "\(graphDrive)/items/" + Self.segment(file.id))!, method: "PATCH", body: ["name": name], repeatable: true)
     }
 
     func move(file: CloudFile, to destination: String) async throws {
         let target = destination == "root" ? try await rootID() : destination
 
-        _ = try await json(URL(string: "\(graphDrive)/items/\(Self.segment(file.id))")!, method: "PATCH", body: ["parentReference": ["id": target]])
+        _ = try await json(URL(string: "\(graphDrive)/items/\(Self.segment(file.id))")!, method: "PATCH", body: ["parentReference": ["id": target]], repeatable: true)
     }
 
     func copy(file: CloudFile, to destination: String, accepted: ((URL) throws -> Void)? = nil) async throws {

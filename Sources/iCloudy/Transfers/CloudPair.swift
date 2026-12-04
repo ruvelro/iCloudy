@@ -160,7 +160,7 @@ extension MirrorManager {
             throw CloudError.message(L("Esas dos carpetas ya se sincronizan."))
         }
         let id = UUID()
-        let scratch = (queue?.scratchRoot ?? FileManager.default.temporaryDirectory).appendingPathComponent("pair-" + id.uuidString, isDirectory: true)
+        let scratch = (queue?.scratchRoot ?? FileManager.default.temporaryDirectory).appendingPathComponent(TransferQueue.pairScratchPrefix + id.uuidString, isDirectory: true)
         var mirror = FolderMirror(id: id, accountID: first.id, remoteFolderID: firstFolder, remoteName: secondName, localURL: scratch)
         mirror.mode = .cloudPair
         mirror.peerAccountID = second.id; mirror.peerFolderID = secondFolder; mirror.peerName = firstName
@@ -190,7 +190,7 @@ extension MirrorManager {
         defer { running.remove(id) }
         do {
             let engine = try makePairEngine(mirror)
-            engine.shouldStop = { [weak self] in self?.isPaused(id) ?? true }
+            engine.shouldStop = { [weak self] in self?.shouldStopRun(id) ?? true }
             engine.allowMassDeletion = massDeletionAllowed.remove(id) != nil
             engine.persist = { [weak self] baseline in
                 guard let self, let position = self.mirrors.firstIndex(where: { $0.id == id }) else { return }

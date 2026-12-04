@@ -43,7 +43,7 @@ struct CloudTargetPicker: View {
                     }
                     Spacer()
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }.contentShape(Rectangle()).onTapGesture {
+                }.pressableRow {
                     dismiss()
                     // Let the first sheet close before presenting the folder picker.
                     Task { try? await Task.sleep(for: .milliseconds(350)); model.ui.relocation = Relocation(files: request.files, kind: .transfer(from: request.source), account: account, origin: nil) }
@@ -64,6 +64,7 @@ struct FolderPickerView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var loadTask: Task<Void, Never>?
+    @FocusState private var focusedRow: String?
 
     private var destination: String { path.last?.id ?? "root" }
     private var movedIDs: Set<String> { Set(request.files.map(\.id)) }
@@ -101,7 +102,7 @@ struct FolderPickerView: View {
                     Text(folder.name).lineLimit(1)
                     Spacer()
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }.contentShape(Rectangle()).onTapGesture { open(folder) }
+                }.pressableRow { open(folder) }.focused($focusedRow, equals: folder.id)
             }
             .frame(minHeight: 260)
             .overlay {
@@ -120,7 +121,10 @@ struct FolderPickerView: View {
                     let target = destination, trail = path
                     dismiss()
                     Task { await model.relocate(request, to: target, destinationPath: trail) }
-                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!destinationIsValid || loading)
+                }
+                // Return opens the focused folder; with no folder focused it confirms, as before.
+                .keyboardShortcut(focusedRow == nil ? .defaultAction : nil)
+                .buttonStyle(.borderedProminent).disabled(!destinationIsValid || loading)
             }
         }
         .padding(24).frame(width: 560)

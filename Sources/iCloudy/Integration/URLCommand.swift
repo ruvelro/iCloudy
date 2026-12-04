@@ -16,6 +16,8 @@ enum URLCommand: Equatable {
     case reveal(account: String, path: [String])
     case search(query: String)
     case cli(CLIRequest)
+    /// A companion that still speaks an older format, told where to hear that it must be updated.
+    case cliOutdated(port: UInt16, nonce: String)
 
     static let scheme = "icloudy"
     /// Long enough for any real path; a link built to exhaust memory or the log is refused instead.
@@ -50,7 +52,9 @@ enum URLCommand: Equatable {
             guard let query = clean(fields["q"])?.trimmingCharacters(in: .whitespaces), !query.isEmpty else { throw Failure.missing("q") }
             return .search(query: String(query.prefix(256)))
         case "cli":
-            do { return .cli(try CLIRequest(fields: fields)) } catch { throw Failure.invalidPath }
+            do { return .cli(try CLIRequest(fields: fields)) }
+            catch CLIRequest.Invalid.outdated(let port, let nonce) { return .cliOutdated(port: port, nonce: nonce) }
+            catch { throw Failure.invalidPath }
         case "":
             throw Failure.missing("account")
         default:
@@ -91,6 +95,8 @@ enum URLCommand: Equatable {
             components.queryItems = [URLQueryItem(name: "q", value: query)]
         case .cli(let request):
             return request.url
+        case .cliOutdated:
+            return nil
         }
         return components.url
     }
@@ -115,12 +121,16 @@ extension AppModel {
             let command = try URLCommand.parse(url)
             // A link brings the window forward; the command line works in the background. There is no application
             // object when the model runs under the tests.
-            if case .cli = command {} else { NSApp?.activate(ignoringOtherApps: true) }
+            switch command {
+            case .cli, .cliOutdated: break
+            default: NSApp?.activate(ignoringOtherApps: true)
+            }
             switch command {
             case .open(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: false)
             case .reveal(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: true)
             case .search(let query): startGlobalSearch(query)
             case .cli(let request): await CLIBridge.shared.handle(request, model: self); return
+            case .cliOutdated(let port, let nonce): await CLIBridge.shared.refuseOutdated(port: port, nonce: nonce); return
             }
         } catch { self.error = error.localizedDescription }
     }

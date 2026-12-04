@@ -49,6 +49,16 @@ extension TransferHistory {
     func bytesPerDay(days: Int = 14, now: Date = Date(), calendar: Calendar = .current) -> [Day] {
         Self.bytesPerDay(entries, days: days, now: now, calendar: calendar)
     }
+    /// The panel's chart: the last two weeks, worked out again only when the entries or the day change. The panel
+    /// redraws far more often than a transfer finishes.
+    func recentBytesPerDay(now: Date = Date()) -> [Day] {
+        let key = DailyKey(count: entries.count, newest: entries.first?.id, today: Calendar.current.startOfDay(for: now))
+        if let memo = dailyMemo, memo.key == key { return memo.days }
+        let days = bytesPerDay(now: now)
+        dailyMemo = (key, days)
+        return days
+    }
+    struct DailyKey: Equatable { let count: Int, newest: UUID?, today: Date }
     nonisolated static func bytesPerDay(_ entries: [HistoryEntry], days: Int, now: Date, calendar: Calendar) -> [Day] {
         let today = calendar.startOfDay(for: now)
         let starts = (0..<max(1, days)).reversed().compactMap { calendar.date(byAdding: .day, value: -$0, to: today) }

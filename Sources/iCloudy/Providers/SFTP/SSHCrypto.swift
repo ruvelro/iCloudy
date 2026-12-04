@@ -20,6 +20,14 @@ enum SSHAlgorithms {
     static func negotiate(_ ours: [String], _ theirs: [String]) -> String? {
         ours.first { theirs.contains($0) }
     }
+    /// The host key algorithms in the order to offer them. With a pinned key its algorithms go first, as OpenSSH does
+    /// with `known_hosts`: otherwise a server that later gains an ed25519 key would negotiate that one, and the pinned
+    /// RSA or ECDSA key, still perfectly valid, would be reported as changed.
+    static func hostKeys(preferring pinned: Data?) -> [String] {
+        guard let pinned else { return hostKeys }
+        let first = hostKeys.filter { SSHHostKey.keyType(forAlgorithm: $0) == SSHHostKey.type(of: pinned) }
+        return first + hostKeys.filter { !first.contains($0) }
+    }
 }
 
 /// One direction of the encrypted packet stream: its cipher state, its MAC key and its sequence number.
@@ -147,13 +155,13 @@ final class SSHPacketCipher {
         case .ctr(let cryptor, let macKey, let etm):
             if etm {
                 let expected = HMAC<SHA256>.authenticationCode(for: sequenceBytes.data + lengthField + rest, using: macKey)
-                guard Data(expected) == trailer else { throw Tampered() }
+                guard AESModes.constantTimeEqual(Array(expected), Array(trailer)) else { throw Tampered() }
                 body = try Self.crypt(cryptor, rest)
             } else {
                 // The head was already decrypted to learn the length; only the rest is still ciphertext.
                 let plain = head.dropFirst(4) + (try Self.crypt(cryptor, rest))
                 let expected = HMAC<SHA256>.authenticationCode(for: sequenceBytes.data + lengthField + plain, using: macKey)
-                guard Data(expected) == trailer else { throw Tampered() }
+                guard AESModes.constantTimeEqual(Array(expected), Array(trailer)) else { throw Tampered() }
                 body = plain
             }
         }
@@ -205,6 +213,10 @@ enum SSHHostKey {
         var reader = SSHReader(blob)
         return (try? reader.text()) ?? ""
     }
+    /// The key type a host key algorithm signs with: the RSA ones share the `ssh-rsa` key, the others are their own.
+    static func keyType(forAlgorithm algorithm: String) -> String {
+        algorithm.hasPrefix("rsa-sha2-") ? "ssh-rsa" : algorithm
+    }
     /// OpenSSH's own spelling: `SHA256:` and the digest in base64 without padding.
     static func fingerprint(_ blob: Data) -> String {
         "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "="))
@@ -214,11 +226,14 @@ enum SSHHostKey {
         var errorDescription: String? { L("No se pudo comprobar la clave del servidor SSH: \(reason)") }
     }
     /// True when `signature`, which the server made over the exchange hash, was produced with the key in `blob`.
-    static func verify(blob: Data, signature: Data, message: Data) throws -> Bool {
+    /// With `algorithm`, the one negotiated, the key and the signature must also be of that algorithm (RFC 4253 §8):
+    /// a server that agreed on RSA and then presents an ed25519 key is not keeping its word.
+    static func verify(blob: Data, signature: Data, message: Data, algorithm: String? = nil) throws -> Bool {
         var key = SSHReader(blob)
         let keyType = try key.text()
         var sig = SSHReader(signature)
         let sigType = try sig.text()
+        if let algorithm, keyType != Self.keyType(forAlgorithm: algorithm) || sigType != algorithm { return false }
         let sigBytes = try sig.string()
         switch keyType {
         case "ssh-ed25519":

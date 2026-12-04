@@ -114,7 +114,7 @@ extension GoogleDriveProvider {
     }
 
     func rename(file: CloudFile, name: String) async throws {
-        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/" + Self.segment(file.id)), method: "PATCH", body: ["name": name])
+        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/" + Self.segment(file.id)), method: "PATCH", body: ["name": name], repeatable: true)
     }
 
     func move(file: CloudFile, to destination: String) async throws {
@@ -127,7 +127,7 @@ extension GoogleDriveProvider {
         url.queryItems =
             [URLQueryItem(name: "addParents", value: target), URLQueryItem(name: "removeParents", value: parents.joined(separator: ",")), URLQueryItem(name: "fields", value: "id,parents")]
             + googleAllDrives
-        _ = try await json(url.url!, method: "PATCH", body: [:])
+        _ = try await json(url.url!, method: "PATCH", body: [:], repeatable: true)
     }
 
     func copy(file: CloudFile, to destination: String, accepted: ((URL) throws -> Void)? = nil) async throws {
@@ -138,12 +138,12 @@ extension GoogleDriveProvider {
     }
 
     func trash(file: CloudFile) async throws {
-        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/\(Self.segment(file.id))"), method: "PATCH", body: ["trashed": true])
+        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/\(Self.segment(file.id))"), method: "PATCH", body: ["trashed": true], repeatable: true)
     }
 
     /// Drive remembers where a binned item came from, so clearing the flag is the whole restoration.
     func restore(file: CloudFile) async throws {
-        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/\(Self.segment(file.id))"), method: "PATCH", body: ["trashed": false])
+        _ = try await json(googleURL("https://www.googleapis.com/drive/v3/files/\(Self.segment(file.id))"), method: "PATCH", body: ["trashed": false], repeatable: true)
     }
 
     /// A DELETE skips the bin whether or not the item is in it. Drive answers 204 with no body.
@@ -238,12 +238,26 @@ extension GoogleDriveProvider {
         return id
     }
 
+    /// Every shared drive, page after page: an organisation with more than a hundred of them used to see only the
+    /// first hundred, with nothing to say the rest existed.
     func availableDrives() async throws -> [RemoteDrive] {
-        let result = try await json(URL(string: "https://www.googleapis.com/drive/v3/drives?pageSize=100&fields=drives(id,name)")!)
-        return (result["drives"] as? [[String: Any]] ?? []).compactMap { value in
-            guard let id = value["id"] as? String, let name = value["name"] as? String else { return nil }
-            return RemoteDrive(id: id, name: name, detail: L("Unidad compartida de Google Drive"))
+        func page(_ token: String?) -> URL {
+            // The list of drives is not inside any drive, so it takes none of the scope parameters.
+            var url = URLComponents(string: "https://www.googleapis.com/drive/v3/drives?pageSize=100")!
+            url.queryItems = (url.queryItems ?? []) + [URLQueryItem(name: "fields", value: "nextPageToken,drives(id,name)")]
+                + (token.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? [])
+            return url.url!
         }
+        var drives: [RemoteDrive] = []
+        try await Pagination.follow(first: try await json(page(nil)), cursor: { $0["nextPageToken"] as? String },
+                                    next: { try await self.json(page($0)) },
+                                    each: { result in
+            drives += (result["drives"] as? [[String: Any]] ?? []).compactMap { value in
+                guard let id = value["id"] as? String, let name = value["name"] as? String else { return nil }
+                return RemoteDrive(id: id, name: name, detail: L("Unidad compartida de Google Drive"))
+            }
+        })
+        return drives
     }
 }
 

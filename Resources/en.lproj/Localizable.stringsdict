@@ -248,6 +248,22 @@
 			<string>%lld items</string>
 		</dict>
 	</dict>
+	<key>%lld elementos sin sincronizar por mayúsculas</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@ left alone: names differ only in case</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld item</string>
+			<key>other</key>
+			<string>%lld items</string>
+		</dict>
+	</dict>
 	<key>%lld elementos.</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

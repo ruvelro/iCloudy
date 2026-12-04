@@ -3,6 +3,42 @@
 Las versiones siguen [SemVer](https://semver.org/lang/es/). Mientras el número mayor sea `0`, la app se considera
 en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y así se dirá aquí.
 
+## Sin publicar
+
+### Corregido: formas de perder archivos al sincronizar
+
+Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:
+
+- **Una carpeta que no se puede leer ya no cuenta como borrada.** Una subcarpeta sin permisos o un volumen de red que
+  se corta a mitad del escaneo dejaban fuera lo que tenían dentro, y la sincronización llevaba ese «borrado» a la
+  nube. Ahora cualquier error de lectura para la pasada entera sin tocar nada.
+- **Nombres que solo cambian en mayúsculas** (`Foo.txt` y `foo.txt` en SFTP, S3 o WebDAV, o `Fotos` aquí y `fotos`
+  allí) se dejan como están en los dos lados y el informe lo dice. Antes una copia pisaba a la otra en el disco del Mac
+  y la pasada siguiente borraba en la nube la que ya no veía.
+- **Lo que guardas durante una sincronización larga no se sobrescribe.** Justo antes de cambiar el archivo por el
+  bajado, se comprueba que sigue siendo el del escaneo; si no, se deja y la pasada siguiente lo trata como conflicto.
+- **«Dejar de reflejar» para la sincronización en curso**, también entre dos nubes, en vez de dejarla subiendo y
+  borrando hasta el final.
+- **La limpieza de la cola ya no borra la carpeta temporal de un par de nubes** que está copiando; la del par se va
+  con el par.
+- **Una verificación programada que falla espera una hora** (o su periodo, si es más corto) en vez de repetirse cada
+  segundo, y el motivo queda a la vista en el reflejo.
+
+### Corregido: conexiones, Llavero y reintentos
+
+- **SFTP ya no avisa de una «clave cambiada» que no ha cambiado.** Con una clave fijada se pide primero su algoritmo,
+  como hace OpenSSH, así que un servidor que estrena una clave ed25519 sigue presentando la RSA o ECDSA conocida. La
+  clave del servidor tiene que ser además del algoritmo acordado, y el código de integridad de cada paquete se compara
+  en tiempo constante.
+- **Dos procesos que escriben a la vez en el Llavero ya no se pisan.** La actualización solo se aplica si la entrada
+  sigue en la revisión leída; si otro escribió entre medias, se relee y se aplica el cambio encima.
+- **WebDAV:** crear carpetas, mover, copiar y subir se repiten tras un 429 o un 503 (servidor ocupado o en
+  mantenimiento); una contraseña Basic rechazada al subir pide volver a conectar la cuenta en vez de un «HTTP 401»; y
+  una ruta base como `/dav` ya no se recorta de `/davfiles/…`.
+- **Google Drive muestra todas las unidades compartidas**, no solo las cien primeras.
+- **Un PATCH ya no se repite por defecto** tras un error del servidor: solo los que se sabe que son idempotentes
+  (renombrar y mover en Drive y OneDrive, enviar a la papelera y recuperar en Drive).
+
 ## 0.9.0 — 6 de noviembre de 2026
 
 La versión que sale de la revisión del 5 de noviembre (`docs/REVISION-2026-11-05.md`): los fallos que encontró,

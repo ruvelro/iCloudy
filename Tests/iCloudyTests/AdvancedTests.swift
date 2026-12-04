@@ -122,6 +122,22 @@ final class AdvancedTests: XCTestCase {
         XCTAssertTrue(startBody.contains(#""parents":["root"]"#), startBody)
     }
 
+    func testSharedDrivesAreListedPastTheFirstPage() async throws {
+        // Drive answers a hundred shared drives at most per page; the rest used to be dropped without a word.
+        var tokens: [String?] = []
+        StubProtocol.handler = { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let token = query.first { $0.name == "pageToken" }?.value
+            tokens.append(token)
+            XCTAssertTrue(query.first { $0.name == "fields" }?.value?.contains("nextPageToken") == true, "Sin pedirlo, Drive no lo devuelve")
+            if token == nil { return (200, [:], Data(#"{"drives":[{"id":"d1","name":"Uno"}],"nextPageToken":"p2"}"#.utf8)) }
+            return (200, [:], Data(#"{"drives":[{"id":"d2","name":"Dos"}]}"#.utf8))
+        }
+        let drives = try await stubbed(account(.google)).availableDrives()
+        XCTAssertEqual(drives.map(\.id), ["d1", "d2"])
+        XCTAssertEqual(tokens, [nil, "p2"])
+    }
+
     func testMovingInsideASharedDriveOptsInOnThePatchToo() async throws {
         // The PATCH that changes the parents was the one Drive call built by hand, without supportsAllDrives, and
         // Drive answers that with 404 for anything living in a shared drive.

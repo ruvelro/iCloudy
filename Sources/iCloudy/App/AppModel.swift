@@ -163,6 +163,8 @@ final class AppModel {
         if let problem = recents.loadError { self.error = problem }
         recents.saveFailed = { [weak self] message in self?.error = message }
         favoriteStore.saveFailed = { [weak self] message in self?.error = message }
+        if let problem = localCopies.loadError { self.error = problem }
+        localCopies.saveFailed = { [weak self] message in self?.error = message }
         favoriteStore.didChange = { [weak self] in self?.refreshSpotlightFavorites() }
         // The tabs of the last session, put right against the accounts once those have been read.
         if let restored = workspaceStore.load() { workspace = restored }

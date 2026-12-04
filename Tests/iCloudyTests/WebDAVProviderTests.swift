@@ -138,6 +138,74 @@ final class WebDAVProviderTests: XCTestCase {
         XCTAssertEqual(entries.map(\.path), ["/Fotos/a.txt"])
     }
 
+    func testABaseIsOnlyStrippedAtASegmentBoundary() {
+        // Base `/dav` is not a prefix of `/davfiles`: cutting it there turned the item into `/files/x`.
+        XCTAssertEqual(WebDAVParserDelegate.strip("/dav", from: "/davfiles/x"), nil)
+        XCTAssertEqual(WebDAVParserDelegate.strip("/dav", from: "/DAV/x"), "/x")
+        XCTAssertEqual(WebDAVParserDelegate.strip("/dav", from: "/dav"), "")
+        // A case mapping that changes the length (ß to SS) must not shift the cut in the original string.
+        XCTAssertEqual(WebDAVParserDelegate.strip("/straße", from: "/STRASSE/x"), nil)
+        XCTAssertEqual(WebDAVParserDelegate.strip("/ßtraße", from: "/ßtraße/año"), "/año")
+        let xml = Data("""
+        <?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+        <d:response><d:href>/davfiles/a.txt</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>
+        """.utf8)
+        XCTAssertEqual(WebDAVEntry.parse(xml, basePath: "/dav").map(\.path), ["/davfiles/a.txt"])
+    }
+
+    func testCreatingMovingAndCopyingAreRepeatedAfterARefusalOnly() async throws {
+        // A Nextcloud in maintenance answers 503 and a busy one 429: the request was not taken, so it is asked again.
+        var methods: [String] = []
+        var refuse = true
+        StubProtocol.handler = { request in
+            methods.append(request.httpMethod ?? "")
+            if refuse { refuse = false; return (503, ["Retry-After": "0"], Data()) }
+            refuse = true
+            return (201, [:], Data())
+        }
+        let api = client(.webdav)
+        let file = CloudFile(id: "/a.txt", name: "a.txt", mime: "text/plain", size: 1, modified: nil, webURL: nil, isFolder: false)
+        _ = try await api.createFolder(name: "Nueva", parent: "root")
+        try await api.move(file: file, to: "/Destino")
+        try await api.copy(file: file, to: "/Destino")
+        XCTAssertEqual(methods, ["MKCOL", "MKCOL", "MOVE", "MOVE", "COPY", "COPY"])
+
+        // A 500 may have been applied: repeating a MOVE could then act on whatever took its place.
+        methods = []
+        StubProtocol.handler = { request in methods.append(request.httpMethod ?? ""); return (500, [:], Data()) }
+        do { try await api.move(file: file, to: "/Destino"); XCTFail("Un 500 es un error") } catch {}
+        XCTAssertEqual(methods, ["MOVE"])
+    }
+
+    func testAnUploadIsRepeatedFromTheFileAfterARefusal() async throws {
+        var bodies: [Int] = []
+        StubProtocol.handler = { request in
+            bodies.append(request.httpMethod == "PUT" ? 1 : 0)
+            return bodies.count == 1 ? (429, ["Retry-After": "0"], Data()) : (201, [:], Data())
+        }
+        let local = try temporaryFile(Data("contenido".utf8))
+        let receipt = try await client(.webdav).resumableUpload(local: local, parent: "/", name: "a.txt", replacing: nil, checkpoint: nil,
+                                                              save: { _ in }, progress: { _, _ in })
+        XCTAssertEqual(receipt.remoteID, "/a.txt")
+        XCTAssertEqual(bodies, [1, 1], "Un 429 dice que el servidor no lo tomó")
+    }
+
+    func testARefusedBasicPasswordOnAnUploadExpiresTheSession() async throws {
+        // The PUT streams from the file and bypasses `send`; a 401 to Basic credentials used to surface as a bare
+        // "HTTP 401" instead of asking to reconnect the account.
+        StubProtocol.handler = { _ in (401, ["WWW-Authenticate": #"Basic realm="nas""#], Data()) }
+        let store = MemoryCredentials()
+        store.stored["nas"] = Credential(accessToken: Data("ana:vieja".utf8).base64EncodedString(), refreshToken: "", expires: .distantFuture)
+        let api = makeStubbedClient(stubbedAccount(.webdav, id: "nas", server: "https://nas.example.com/dav"), credentials: store)
+        let local = try temporaryFile(Data("contenido".utf8))
+        do {
+            _ = try await api.resumableUpload(local: local, parent: "/", name: "a.txt", replacing: nil, checkpoint: nil, save: { _ in }, progress: { _, _ in })
+            XCTFail("La contraseña ya no vale")
+        } catch CloudError.sessionExpired(_) {} catch { XCTFail("\(error)") }
+        XCTAssertTrue(api.sessionExpired)
+    }
+
     func testADigestChallengeIsNotAWrongPassword() async throws {
         // An account signed in with a token cannot answer Digest (a password one does: WebDAVAuthTests). Calling the
         // challenge an expired session sent people to re-type credentials that were right all along.
