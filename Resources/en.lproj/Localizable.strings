@@ -2405,3 +2405,9 @@
 "en marcha" = "running";
 "No se puede leer la carpeta %@." = "The folder %@ cannot be read.";
 "No se puede leer «%@»: %@. No se ha sincronizado nada, para no tomar lo que no se ve por borrado." = "“%@” cannot be read: %@. Nothing was synced, so that what cannot be seen is not taken for deleted.";
+"La petición de la línea de órdenes llegó fuera de tiempo. Comprueba la hora del Mac y vuelve a intentarlo." = "The command-line request arrived too late or too early. Check the Mac's clock and try again.";
+"Esa petición de la línea de órdenes ya se atendió." = "That command-line request has already been answered.";
+"Esta copia de «icloudy» es de otra versión de iCloudy. Usa la que va dentro de la app, en iCloudy.app/Contents/Helpers/icloudy." = "This copy of “icloudy” belongs to another version of iCloudy. Use the one inside the app, at iCloudy.app/Contents/Helpers/icloudy.";
+"La línea de órdenes no sube archivos de más de 10 GB. Súbelo desde la ventana de iCloudy." = "The command line does not upload files over 10 GB. Upload it from the iCloudy window.";
+"No hay espacio suficiente en este Mac para preparar esa subida." = "There is not enough space on this Mac to prepare that upload.";
+"«%@» envía a la papelera del destino lo que ya no está en el origen. Para ejecutarlo desde la línea de órdenes, añade --yes." = "“%@” sends to the destination's trash what is no longer at the source. To run it from the command line, add --yes.";

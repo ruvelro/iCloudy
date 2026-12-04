@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UniformTypeIdentifiers
 #if canImport(FileProvider)
 import FileProvider
@@ -29,6 +30,10 @@ public struct FPItem: Codable, Hashable, Sendable {
     }
     /// The alias the providers understand for the top of an account.
     public static let rootID = "root"
+    /// What the Finder is told is the version of the bytes (`NSFileProviderItemVersion.contentVersion`): size and
+    /// modification date as the provider lists them, the two things every provider reports. A change it sends back
+    /// names the version it started from, which is how an edit made on top of an older copy is caught.
+    public var contentVersion: Data { Data("\(size ?? -1)|\(modified?.timeIntervalSince1970 ?? 0)".utf8) }
 }
 
 /// Items the extension has seen, by identifier, written to disk so a relaunch of the extension process still
@@ -37,6 +42,12 @@ public final class FileProviderIndex: @unchecked Sendable {
     private let url: URL
     private var items: [String: FPItem]
     private let lock = NSLock()
+    /// The index's file name for a domain. It must be the same in every run: `String.hashValue` is seeded per
+    /// process, and naming the file after it gave each launch of the extension a new, empty index and left the last
+    /// one behind. A SHA-256 prefix is stable and keeps any character of the account id out of the path.
+    public static func fileName(forDomain identifier: String) -> String {
+        "iCloudy-index-" + SHA256.hash(data: Data(identifier.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() + ".json"
+    }
     public init(url: URL) {
         self.url = url
         items = (try? JSONDecoder().decode([String: FPItem].self, from: Data(contentsOf: url))) ?? [:]
@@ -54,8 +65,16 @@ public final class FileProviderIndex: @unchecked Sendable {
         }
         persist()
     }
+    /// Drops an item and everything known under it, at any depth: a deleted folder leaves no grandchild behind for
+    /// the Finder to ask about.
     public func forget(_ id: String) {
-        lock.withLock { items[id] = nil; items = items.filter { !$0.value.parentID.hasPrefix(id) || $0.value.parentID != id } }
+        lock.withLock {
+            var gone: Set<String> = [id], frontier = [id]
+            while let parent = frontier.popLast() {
+                for (child, item) in items where item.parentID == parent && child != parent && gone.insert(child).inserted { frontier.append(child) }
+            }
+            for key in gone { items[key] = nil }
+        }
         persist()
     }
     public func children(of parent: String) -> [FPItem] { lock.withLock { items.values.filter { $0.parentID == parent } } }
@@ -148,7 +167,68 @@ public final class FileProviderBackend {
     public func delete(_ item: FPItem) async throws {
         try await api.trash(file: item.cloudFile())
     }
+
+    /// What became of an edit saved in the Finder.
+    public enum ContentChange: Equatable, Sendable {
+        /// The cloud still had the version the edit started from, and now has the edit; `item` is as listed after it.
+        case replaced(FPItem)
+        /// The cloud's copy changed (or went away) since the version the edit started from. Neither side is
+        /// overwritten: the edit went up as `copy`, next to the item, and `current` is the cloud's version, or nil when
+        /// the item is gone.
+        case conflict(current: FPItem?, copy: FPItem)
+    }
+
+    /// Writes `local` over `item` only if the cloud still holds `baseVersion`, the content version the Finder's edit
+    /// started from. Otherwise the edit is uploaded as a conflict copy named as two-way sync names them, and the
+    /// cloud's version is left alone. Failing the change instead was the other choice, but no File Provider error
+    /// means "changed under you": the Finder would retry a change that can never apply, or drop it with the edit. A
+    /// copy keeps both, and whoever made the edit finds it beside the file.
+    ///
+    /// There is a window between the check and the upload in which another client can still write; no provider
+    /// offers a conditional upload to close it, so this narrows the race rather than removing it.
+    public func replaceContents(of item: FPItem, with local: URL, baseVersion: Data, host: String = Host.current().localizedName ?? "Mac") async throws -> ContentChange {
+        let current = try await list(folder: item.parentID).first { $0.id == item.id }
+        guard let current, current.contentVersion == baseVersion else {
+            let name = (TwoWaySyncEngine.conflictName(for: item.name, host: host) as NSString).lastPathComponent
+            let copy = try await upload(local, named: name, in: item.parentID, replacing: nil)
+            return .conflict(current: current, copy: copy)
+        }
+        let uploaded = try await upload(local, named: item.name, in: item.parentID, replacing: item.id)
+        // The version the Finder keeps must be the one the next listing reports, not this Mac's dates, or the next
+        // edit would look like a conflict.
+        let listed = try? await list(folder: item.parentID).first { $0.id == uploaded.id }
+        return .replaced(listed ?? uploaded)
+    }
 }
+
+#if canImport(FileProvider)
+/// How the extension tells the Finder what went wrong, decided by the kind of error and never by its words, which are
+/// translated and reworded.
+public enum FileProviderErrors {
+    public static func code(for error: Error) -> NSFileProviderError.Code {
+        if let error = error as? NSFileProviderError { return error.code }
+        if error is CancellationError { return .cannotSynchronize }
+        if let error = error as? URLError {
+            switch error.code {
+            case .cancelled: return .cannotSynchronize
+            case .userAuthenticationRequired, .userCancelledAuthentication: return .notAuthenticated
+            case .fileDoesNotExist: return .noSuchItem
+            default: break
+            }
+        }
+        // What a provider backed by files (a volume, the demo) meets when the item is not on disk.
+        if let error = error as? CocoaError, [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return .noSuchItem }
+        switch CloudError.kind(of: error) {
+        case .sessionExpired: return .notAuthenticated
+        case .notFound: return .noSuchItem
+        case .quota: return .insufficientQuota
+        case .conflict: return .filenameCollision
+        case .refused: return .cannotSynchronize
+        case .transient, .other: return .serverUnreachable
+        }
+    }
+}
+#endif
 
 #if canImport(FileProvider)
 /// App side: keeps the Finder's list of domains equal to the list of connected accounts while the person wants

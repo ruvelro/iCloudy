@@ -86,12 +86,12 @@ extension MegaProvider {
     }
     func megaHandle(_ id: String, in state: MegaState) throws -> String {
         let handle = id == "root" ? state.root : id
-        guard !handle.isEmpty else { throw CloudError.message(L("Ese elemento de Mega ya no existe.")) }
+        guard !handle.isEmpty else { throw CloudError.notFound(L("Ese elemento de Mega ya no existe.")) }
         return handle
     }
     private func megaNode(_ id: String, in state: MegaState) throws -> MegaNode {
         guard let node = state.nodes[try megaHandle(id, in: state)] else {
-            throw CloudError.message(L("Ese elemento de Mega ya no existe."))
+            throw CloudError.notFound(L("Ese elemento de Mega ya no existe."))
         }
         return node
     }

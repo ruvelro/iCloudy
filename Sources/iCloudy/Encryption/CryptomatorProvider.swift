@@ -171,7 +171,7 @@ final class CryptomatorProvider: CloudSession, CloudProvider {
     private func node(named name: String, in dirID: String) async throws -> Node {
         if let node = listings[dirID]?[name] { return node }
         guard let node = try await readDirectory(dirID)[name] else {
-            throw CloudError.message(L("El elemento ya no está en la bóveda. Actualiza la carpeta."))
+            throw CloudError.notFound(L("El elemento ya no está en la bóveda. Actualiza la carpeta."))
         }
         return node
     }
