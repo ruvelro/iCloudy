@@ -51,6 +51,20 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
   consulta no planifica ni lista nada. Ante cualquier duda (el proveedor pide empezar de nuevo, un cambio que no se
   puede situar, más de 24 horas sin un recorrido completo) se recorre como siempre, y un plan que borraría algo se
   rehace con un recorrido completo antes de tocar nada. Detalles en [DETALLES.md](docs/DETALLES.md).
+- **Importar de rclone.** Configuración → Importar y exportar, el menú Archivo o «Añade tu nube» leen tu
+  `rclone.conf` y muestran cada remoto con lo que se creará, sus avisos y una casilla, sin guardar nada hasta que
+  confirmas. WebDAV (con Nextcloud y tokens), SFTP (contraseña, `key_pem` o `key_file`, y la clave del servidor de
+  `host_keys`), FTP/FTPS, S3 (con su servicio, su región y, con `env_auth`, el perfil de `~/.aws/credentials`) y Azure
+  (clave o `sas_url`) pasan a ser cuentas con sus contraseñas, que rclone solo ofusca. Cada conexión se comprueba como
+  en un inicio de sesión manual, o se guarda sin comprobar si lo eliges. Google Drive, OneDrive, Dropbox, Box y pCloud
+  aparecen como «necesita iniciar sesión» con un botón para el de iCloudy: los tokens de rclone son de su cliente y no
+  se reutilizan. `crypt`, `union`, `alias`, Mega y el resto se saltan con el motivo; un `rclone.conf` cifrado se
+  rechaza explicando cómo descifrarlo. Ver [docs/IMPORTAR.md](docs/IMPORTAR.md).
+- **Exportar e importar la configuración.** Un archivo (`ICLOUDY-CONFIG 1` y JSON) con las cuentas y su aspecto, los
+  reflejos, los trabajos, los favoritos, las búsquedas guardadas y los ajustes; las líneas base de los reflejos y las
+  contraseñas, solo si se piden, estas en una caja AES-256-GCM con clave scrypt atada a las direcciones de las
+  cuentas. Al importar se ve antes qué llega y qué ya está; no se sustituye nada, las cuentas sin secretos llegan
+  pidiendo iniciar sesión y los reflejos cuya carpeta no existe en este Mac llegan en pausa con el motivo.
 
 ### Corregido: formas de perder archivos al sincronizar
 

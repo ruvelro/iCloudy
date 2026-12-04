@@ -21,10 +21,10 @@ Un único paquete SwiftPM sin dependencias externas (`Package.swift`, `swift-too
 | Carpeta | Contenido |
 |---|---|
 | `App/` | `AppModel`, el delegado, la escena SwiftUI, `AppEnvironment` (si el proceso es la batería de pruebas), `Onboarding` (cuándo se ve la bienvenida y las sugerencias tras la primera cuenta) y `AppLock` («Bloquear iCloudy»: la máquina de estados, LocalAuthentication y las notificaciones del sistema). |
-| `Accounts/` | `AccountDirectory`, `O2SessionKeeper`, el registro de clientes, las cuotas y las extensiones de `AppModel` para conectar y desconectar. |
+| `Accounts/` | `AccountDirectory`, `O2SessionKeeper`, el registro de clientes, las cuotas, las extensiones de `AppModel` para conectar y desconectar, y la importación de rclone (`RcloneConfig`, `RcloneImport`), que conecta por las mismas funciones de inicio de sesión que los formularios (`…Authentication.prepare`/`account`). |
 | `Explorer/` | Pestañas, paneles, navegación, operaciones de archivo, deshacer, versiones, sin conexión y `ExplorerPresentation`. |
 | `Transfers/` | `TransferQueue`, `TransferWalker`, el planificador, los reflejos (`MirrorManager`, `TwoWaySync`), el historial, la recuperación y la verificación. |
-| `Persistence/` | `LocalStore`, `StoreWriter`, `StoreEnvelope`, el Llavero (`KeychainStorage`/`Vault`), favoritos, copias locales y sin conexión, caché de listados. |
+| `Persistence/` | `LocalStore`, `StoreWriter`, `StoreEnvelope`, el Llavero (`KeychainStorage`/`Vault`), favoritos, copias locales y sin conexión, caché de listados, y la exportación de la configuración (`ConfigurationArchive`, ver [IMPORTAR.md](IMPORTAR.md)). |
 | `Providers/` | El protocolo `CloudProvider`, la fábrica, la tabla de presets de servidores (`ServerPresets.swift`) y un subdirectorio por proveedor (Google, OneDrive, Dropbox, Box, WebDAV, FTP, SFTP, volumen —con iCloud Drive como sabor—, Mega, O2, pCloud, S3, Azure). |
 | `Networking/` | `CloudSession` (la clase base de los proveedores: token, reintentos, descargas HTTP), las descargas y lecturas por rangos que se reanudan (`RangedDownload`), errores de servicio, sockets y TLS. |
 | `Authentication/` | OAuth con PKCE y bucle local, configuración de clientes, renovación de tokens. |

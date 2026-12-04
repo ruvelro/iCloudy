@@ -80,4 +80,12 @@ final class ExplorerPresentation {
     var showAdvanced = false
     var connecting = false
     var connectionError: String?
+    /// The import or export sheet opened from the File menu or the connection sheet, if any.
+    var configTransfer: ConfigTransferSheet?
+}
+
+/// The sheets that bring configuration in or take it out.
+enum ConfigTransferSheet: String, Identifiable {
+    case rclone, export, importArchive
+    var id: String { rawValue }
 }

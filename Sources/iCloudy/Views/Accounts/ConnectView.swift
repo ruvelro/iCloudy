@@ -66,6 +66,11 @@ struct ConnectView: View {
                 if model.driveHosts.isEmpty {
                     Text("Conecta antes una cuenta de Google o de Microsoft.").font(.caption2).foregroundStyle(.secondary)
                 }
+                Button("Importar remotos de rclone…") {
+                    // The import is a sheet of the window, not of this one: this closes first, then it opens.
+                    model.ui.showConnect = false
+                    Task { @MainActor in try? await Task.sleep(for: .milliseconds(120)); model.ui.configTransfer = .rclone }
+                }.disabled(model.ui.connecting)
                 Button("Probar demo local sin iniciar sesión") { model.enableDemo() }.disabled(model.ui.connecting)
                 if let error = model.ui.connectionError, model.ui.serverLogin == nil {
                     Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

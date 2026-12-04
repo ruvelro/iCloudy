@@ -303,11 +303,17 @@ extension SFTPProvider {
 
 @MainActor
 struct SFTPAuthentication {
-    /// Connects once to prove the address and the credentials, and keeps the server's key for every later session.
-    /// The key is shown to the person through `trustHostKey` before anything secret is sent; by default the login
-    /// form asks, through `LoginPrompts`.
-    func signInSFTP(server: String, username: String, password: String, key: SFTPKeyMaterial? = nil,
-                    trustHostKey: (@Sendable (LoginPrompts.HostKeyQuestion) async -> Bool)? = nil) async throws -> (Account, Credential) {
+    /// The address and credentials of a sign-in, checked before any connection.
+    struct Prepared {
+        var host: String
+        var port: UInt16
+        var path: String
+        var username: String
+        var password: String
+        var base: String
+    }
+
+    static func prepare(server: String, username: String, password: String, hasKey: Bool) throws -> Prepared {
         let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)
         let withScheme = trimmed.contains("://") ? trimmed : "sftp://" + trimmed
         guard var components = URLComponents(string: withScheme), let host = components.host, !host.isEmpty,
@@ -321,37 +327,53 @@ struct SFTPAuthentication {
         guard let port = UInt16(exactly: components.port ?? 22), port > 0 else {
             throw CloudError.message(L("El puerto SFTP debe estar entre 1 y 65535."))
         }
-        guard !password.isEmpty || key != nil else { throw CloudError.message(L("Escribe la contraseña o elige una clave privada.")) }
+        guard !password.isEmpty || hasKey else { throw CloudError.message(L("Escribe la contraseña o elige una clave privada.")) }
+        guard let base = components.url?.absoluteString else {
+            throw CloudError.message(L("Escribe una dirección válida, por ejemplo sftp://servidor.ejemplo.com/carpeta"))
+        }
+        return Prepared(host: host, port: port, path: components.path, username: username, password: password, base: base)
+    }
+
+    /// The account and credential a sign-in stores, with the server's key pinned in the credential.
+    static func account(_ prepared: Prepared, key: SFTPKeyMaterial?, keyFingerprint: String?, hostKey: Data) -> (Account, Credential) {
+        var account = Account(id: "sftp:" + prepared.host + ":" + String(prepared.port) + prepared.path + "#" + prepared.username, cloud: .sftp,
+                              name: prepared.host, email: prepared.username + "@" + prepared.host, clientID: "", clientSecret: nil, serverURL: prepared.base)
+        // Only the fingerprint, for showing, stays in the account; the pin itself goes to the Keychain.
+        account.options["hostKeyFingerprint"] = SSHHostKey.fingerprint(hostKey)
+        if let keyFingerprint { account.options["keyFingerprint"] = keyFingerprint }
+        return (account, Credential(accessToken: Data("\(prepared.username):\(prepared.password)".utf8).base64EncodedString(),
+                                    refreshToken: "", expires: .distantFuture, secret: key?.encoded ?? "",
+                                    hostKey: hostKey.base64EncodedString()))
+    }
+
+    /// Connects once to prove the address and the credentials, and keeps the server's key for every later session.
+    /// The key is shown to the person through `trustHostKey` before anything secret is sent; by default the login
+    /// form asks, through `LoginPrompts`.
+    func signInSFTP(server: String, username: String, password: String, key: SFTPKeyMaterial? = nil,
+                    trustHostKey: (@Sendable (LoginPrompts.HostKeyQuestion) async -> Bool)? = nil) async throws -> (Account, Credential) {
+        let prepared = try Self.prepare(server: server, username: username, password: password, hasKey: key != nil)
+        let (host, port, path) = (prepared.host, prepared.port, prepared.path)
         let privateKey = try await key?.open()
         let ask = trustHostKey ?? { question in await LoginPrompts.shared.trust(question) }
-        let transport = SSHTransport(host: host, port: port, user: username, password: password, privateKey: privateKey, expectedHostKey: nil,
+        let transport = SSHTransport(host: host, port: port, user: prepared.username, password: prepared.password, privateKey: privateKey, expectedHostKey: nil,
                                      approveHostKey: { blob in await ask(LoginPrompts.HostKeyQuestion(host: host, port: port, blob: blob)) })
         let client = SFTPClient(transport: transport)
         let hostKey: Data
         do {
             // A listing of the base path proves the session works and that the path exists; a wrong path is the
             // most common mistake and deserves a plain answer.
-            _ = try await client.list(components.path.isEmpty ? "/" : components.path)
+            _ = try await client.list(path.isEmpty ? "/" : path)
             guard let key = await client.hostKey else { throw CloudError.message(L("El servidor no presentó ninguna clave.")) }
             hostKey = key
         } catch let error as SFTPClient.Refusal where error.isNotFound {
             await client.close()
-            throw CloudError.message(L("La carpeta «\(components.path)» no existe en el servidor. Comprueba la ruta de la dirección."))
+            throw CloudError.message(L("La carpeta «\(path)» no existe en el servidor. Comprueba la ruta de la dirección."))
         } catch {
             await client.close()
             throw error
         }
         await client.close()
-        guard let base = components.url?.absoluteString else {
-            throw CloudError.message(L("Escribe una dirección válida, por ejemplo sftp://servidor.ejemplo.com/carpeta"))
-        }
-        var account = Account(id: "sftp:" + host + ":" + String(port) + components.path + "#" + username, cloud: .sftp,
-                              name: host, email: username + "@" + host, clientID: "", clientSecret: nil, serverURL: base)
-        // Only the fingerprint, for showing, stays in the account; the pin itself goes to the Keychain.
-        account.options["hostKeyFingerprint"] = SSHHostKey.fingerprint(hostKey)
-        if let privateKey { account.options["keyFingerprint"] = privateKey.fingerprint }
-        return (account, Credential(accessToken: Data("\(username):\(password)".utf8).base64EncodedString(),
-                                    refreshToken: "", expires: .distantFuture, secret: key?.encoded ?? "",
-                                    hostKey: hostKey.base64EncodedString()))
+        return Self.account(prepared, key: key, keyFingerprint: privateKey?.fingerprint, hostKey: hostKey)
     }
 }
+

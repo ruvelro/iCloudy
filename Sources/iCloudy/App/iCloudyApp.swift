@@ -67,6 +67,11 @@ struct iCloudyApp: App {
                     .keyboardShortcut(KeyEquivalent.function(6), modifiers: []).disabled(!model.isSplit)
               }.disabled(model.appLock.isLocked)
             }
+            CommandGroup(replacing: .importExport) {
+                Button("Importar remotos de rclone…") { model.ui.configTransfer = .rclone }
+                Button("Importar una configuración…") { model.ui.configTransfer = .importArchive }
+                Button("Exportar la configuración…") { model.ui.configTransfer = .export }
+            }
             CommandGroup(replacing: .saveItem) {
                 // ⌘W closes a tab while there are others and the window with the last one. Any other window with
                 // the focus (Configuración, the preview) closes as it always did.

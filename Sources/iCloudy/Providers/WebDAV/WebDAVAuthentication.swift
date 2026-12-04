@@ -4,11 +4,18 @@ import Foundation
 struct WebDAVAuthentication {
     var session: URLSession = .shared
 
-    /// `existing` are the accounts already connected: signing in again to one of them has to land on its id, whatever
-    /// rule produced that id when it was created, so the Keychain entry and everything keyed by it carry over.
-    /// With `.bearer`, `password` is the access token and the user name only labels the account. With `.basic`, a
-    /// server that answers with a Digest challenge is answered in Digest, and the account remembers it.
-    func signInWebDAV(server: String, username: String, password: String, auth: WebDAVAuth = .basic, existing: [Account] = []) async throws -> (Account, Credential) {
+    /// What a sign-in sends, checked and normalised before any request: the address without query or trailing
+    /// slash, the user and password (from the form or embedded in the address) and the secret stored for them.
+    struct Prepared {
+        var components: URLComponents
+        var host: String
+        var username: String
+        var password: String
+        var base: URL
+        var secret: String
+    }
+
+    static func prepare(server: String, username: String, password: String, auth: WebDAVAuth) throws -> Prepared {
         let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed.contains("://") ? trimmed : "https://" + trimmed),
               let host = components.host, !host.isEmpty, ["http", "https"].contains(components.scheme ?? "") else {
@@ -30,8 +37,30 @@ struct WebDAVAuthentication {
         components.query = nil; components.fragment = nil
         if components.path.hasSuffix("/") { components.path = String(components.path.dropLast()) }
         guard let base = components.url else { throw CloudError.message(L("Escribe una dirección de servidor válida, por ejemplo https://nube.ejemplo.com/remote.php/dav/files/ana")) }
-
         let secret = auth == .bearer ? password : Data("\(username):\(password)".utf8).base64EncodedString()
+        return Prepared(components: components, host: host, username: username, password: password, base: base, secret: secret)
+    }
+
+    /// The account and credential a sign-in stores once the server has accepted `prepared` with `auth`.
+    static func account(_ prepared: Prepared, auth: WebDAVAuth, existing: [Account]) -> (Account, Credential) {
+        let id = WebDAVOrigin(prepared.components).map { WebDAVOrigin.accountID($0, username: prepared.username, among: existing) }
+            ?? WebDAVOrigin.legacyID(host: prepared.host, path: prepared.components.path, username: prepared.username)
+        var account = Account(id: id, cloud: .webdav,
+                              name: prepared.host, email: prepared.username + "@" + prepared.host, clientID: "", clientSecret: nil,
+                              serverURL: prepared.base.absoluteString)
+        if auth != .basic { account.options[WebDAVAuth.option] = auth.rawValue }
+        // Basic credentials never expire on their own; only the server can revoke them. A token does, but nothing
+        // here can renew it, so it is kept until the server refuses it.
+        return (account, Credential(accessToken: prepared.secret, refreshToken: "", expires: .distantFuture))
+    }
+
+    /// `existing` are the accounts already connected: signing in again to one of them has to land on its id, whatever
+    /// rule produced that id when it was created, so the Keychain entry and everything keyed by it carry over.
+    /// With `.bearer`, `password` is the access token and the user name only labels the account. With `.basic`, a
+    /// server that answers with a Digest challenge is answered in Digest, and the account remembers it.
+    func signInWebDAV(server: String, username: String, password: String, auth: WebDAVAuth = .basic, existing: [Account] = []) async throws -> (Account, Credential) {
+        let prepared = try Self.prepare(server: server, username: username, password: password, auth: auth)
+        let (username, password, base, secret) = (prepared.username, prepared.password, prepared.base, prepared.secret)
         var probe = URLRequest(url: base)
         probe.httpMethod = "PROPFIND"
         probe.setValue("0", forHTTPHeaderField: "Depth")
@@ -58,15 +87,7 @@ struct WebDAVAuthentication {
         default:
             try HTTP.validate(response, data: data)
         }
-        let id = WebDAVOrigin(components).map { WebDAVOrigin.accountID($0, username: username, among: existing) }
-            ?? WebDAVOrigin.legacyID(host: host, path: components.path, username: username)
-        var account = Account(id: id, cloud: .webdav,
-                              name: host, email: username + "@" + host, clientID: "", clientSecret: nil,
-                              serverURL: base.absoluteString)
-        if usedAuth != .basic { account.options[WebDAVAuth.option] = usedAuth.rawValue }
-        // Basic credentials never expire on their own; only the server can revoke them. A token does, but nothing
-        // here can renew it, so it is kept until the server refuses it.
-        return (account, Credential(accessToken: secret, refreshToken: "", expires: .distantFuture))
+        return Self.account(prepared, auth: usedAuth, existing: existing)
     }
 }
 
