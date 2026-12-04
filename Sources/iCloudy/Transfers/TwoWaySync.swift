@@ -36,6 +36,13 @@ enum SyncAction: Hashable {
              .deleteRemote(let p, _), .deleteLocal(let p), .conflict(let p, _), .forget(let p): return p
         }
     }
+    /// Removes something from either side.
+    var deletes: Bool {
+        switch self {
+        case .deleteRemote, .deleteLocal: return true
+        default: return false
+        }
+    }
 }
 
 struct SyncReport: Codable, Equatable {
@@ -255,27 +262,22 @@ final class TwoWaySyncEngine {
     /// Called with the target once a download's bytes are down, before the copy here is checked and replaced. Tests
     /// use it to edit the file at the worst moment.
     var willReplace: ((URL) throws -> Void)?
+    /// The remote tree the last run kept, for the provider's change feed; each run leaves the newer one here.
+    var remoteState: RemoteTreeState?
+    var fullWalkInterval = RemoteFeed.fullWalkInterval
+    /// Whether the remote tree of this run came from the change feed rather than a walk.
+    private(set) var usedChanges = false
 
     init(api: CloudAPI, localRoot: URL, remoteRoot: String, baseline: [String: SyncEntry]) {
         self.api = api; self.localRoot = localRoot; self.remoteRoot = remoteRoot; self.baseline = baseline
     }
 
-    /// Relative path → item for the whole remote tree, plus the id of every remote folder by path.
-    func remoteSnapshot() async throws -> (files: [String: CloudFile], folders: [String: String]) {
-        var files: [String: CloudFile] = [:]
-        var folders: [String: String] = ["": remoteRoot]
-        var queue: [(id: String, path: String)] = [(remoteRoot, "")]
-        while !queue.isEmpty {
-            let (id, prefix) = queue.removeFirst()
-            try Task.checkCancellation()
-            for item in try await api.list(parent: id) {
-                let path = prefix.isEmpty ? item.name : prefix + "/" + item.name
-                files[path] = item
-                // An excluded folder is listed so the planner knows it is there, but nobody needs what is inside.
-                if item.isFolder, !exclusions.excludes(path, isFolder: true) { folders[path] = item.id; queue.append((item.id, path)) }
-            }
-        }
-        return (files, folders)
+    /// Relative path → item for the whole remote tree, plus the id of every remote folder by path: from the change
+    /// feed onto `remoteState` when there is one to trust, otherwise by walking it.
+    func remoteSnapshot(forceWalk: Bool = false) async throws -> (files: [String: CloudFile], folders: [String: String]) {
+        let tree = try await RemoteFeed.tree(api, root: remoteRoot, exclusions: exclusions, state: remoteState, maxAge: fullWalkInterval, forceWalk: forceWalk)
+        remoteState = tree.state; usedChanges = tree.fromChanges
+        return (tree.snapshot.files, tree.snapshot.folders)
     }
 
     /// Both trees as the planner sees them. `run()` and `preview()` both start here, so a dry run is the real plan.
@@ -305,8 +307,16 @@ final class TwoWaySyncEngine {
         report = SyncReport()
         resolvedConflicts = []; unresolvedConflicts = []
         var (local, remote, folders) = try await snapshot()
-        let contents = try await compareContents(local: local, remote: remote)
-        let plan = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents)
+        var contents = try await compareContents(local: local, remote: remote)
+        // A plan from the change feed that deletes anything, on either side, or that the brake would refuse, is made
+        // again from a walk: a deletion is only ever decided on what a full listing shows.
+        var planned = usedChanges ? (try? TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents)) : nil
+        if planned?.contains(where: \.deletes) == true { planned = nil }
+        if planned == nil, usedChanges {
+            (remote, folders) = try await remoteSnapshot(forceWalk: true)
+            contents = try await compareContents(local: local, remote: remote)
+        }
+        let plan = try planned ?? TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents)
         lastPlan = plan
         report.caseClashes = TwoWayPlanner.caseCollisions(local: local, remote: remote).count
         var touchedRemote: Set<String> = []
@@ -389,6 +399,10 @@ final class TwoWaySyncEngine {
         // Uploads leave the remote date unknown; one more listing fills it in so the next run sees them unchanged.
         if !touchedRemote.isEmpty {
             (remote, _) = try await remoteSnapshot()
+            // A feed that has not caught up with an upload yet would leave its date unknown: a walk then.
+            if usedChanges, touchedRemote.contains(where: { path in baseline[path].map { remote[path]?.id != $0.remoteID || remote[path]?.size != $0.remoteSize } ?? false }) {
+                (remote, _) = try await remoteSnapshot(forceWalk: true)
+            }
             for path in touchedRemote {
                 guard var entry = baseline[path], let file = remote[path] else { continue }
                 entry.remoteID = file.id; entry.remoteSize = file.size; entry.remoteModified = file.modified

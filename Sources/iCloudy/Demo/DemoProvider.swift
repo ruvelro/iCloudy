@@ -44,6 +44,9 @@ final class DemoProvider: CloudSession, CloudProvider {
         try await store.download(file, to: destination, maxBytes: maxBytes, progress: progress)
     }
     func currentMetadata(of file: CloudFile) async throws -> CloudFile? { store.file(file.id) }
+    var changeFeedScope: ChangeFeedScope? { store.reportsChanges ? .account : nil }
+    func changeCursor(root: String) async throws -> String { try store.changeCursor() }
+    func changes(since cursor: String, root: String) async throws -> ChangePage { try store.changes(since: cursor) }
     func uploadFile(local: URL, parent: String, name: String, replacing: String?, cursor: inout UploadCheckpoint,
                     save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt {
         let id = try await store.upload(local: local, parent: parent, name: name, replacing: replacing, cursor: &cursor, save: save, progress: progress)

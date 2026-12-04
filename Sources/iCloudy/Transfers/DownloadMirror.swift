@@ -113,6 +113,9 @@ enum RemoteTree {
         var keys: [String: String] = [:]
         /// Relative path → remote folder id, "" being the root.
         var folders: [String: String] = [:]
+        /// Two items with one name in a folder, or one item in two folders: the walk kept whichever came last, so the
+        /// tree cannot be followed by id and no change feed is used on it.
+        var ambiguous = false
     }
     /// Lists the tree breadth first. An excluded folder is listed so the planners know it is there, but nobody needs
     /// what is inside it.
@@ -121,12 +124,14 @@ enum RemoteTree {
         var snapshot = Snapshot()
         snapshot.folders[""] = root
         var queue: [(id: String, path: String, key: String)] = [(root, "", ".")]
+        var seen: Set<String> = [root]
         while !queue.isEmpty {
             let (id, prefix, parentKey) = queue.removeFirst()
             try Task.checkCancellation()
             for item in try await api.list(parent: id) {
                 let path = prefix.isEmpty ? item.name : prefix + "/" + item.name
                 let key = parentKey + "/" + item.id
+                if snapshot.files[path] != nil || !seen.insert(item.id).inserted { snapshot.ambiguous = true }
                 snapshot.files[path] = item
                 snapshot.keys[path] = key
                 if item.isFolder, !exclusions.excludes(path, isFolder: true) {
@@ -155,7 +160,7 @@ extension MirrorManager {
         let url = resolvedURL(mirror)
         do {
             guard FileManager.default.fileExists(atPath: url.path) else { throw CloudError.message(L("La carpeta local ya no existe en \(url.path).")) }
-            let (plan, snapshot, scan) = try await downloadPlan(mirror, url: url)
+            let (plan, snapshot, scan) = try await downloadPlan(mirror, url: url, followChanges: true)
             if mirror.options.exact {
                 let localFiles = scan.stamps.values.filter { $0.size != -1 }.count
                 try ExactMirrorPlanner.checkMassDeletion(plan.trash.count, of: localFiles, side: L("la carpeta del Mac"), allowed: massDeletionAllowed.remove(id) != nil)
@@ -196,20 +201,32 @@ extension MirrorManager {
         }
     }
 
-    /// The scan, the listing and the plan, shared by the run and its dry run.
-    func downloadPlan(_ mirror: FolderMirror, url: URL) async throws -> (DownloadMirrorPlan, RemoteTree.Snapshot, MirrorPlanner.LocalScan) {
+    /// The scan, the listing and the plan, shared by the run and its dry run. The run (`followChanges`) takes the
+    /// remote tree from the change feed when it can and keeps the new one; the dry run always walks.
+    func downloadPlan(_ mirror: FolderMirror, url: URL, followChanges: Bool = false) async throws -> (DownloadMirrorPlan, RemoteTree.Snapshot, MirrorPlanner.LocalScan) {
         guard let api = try queue?.client?(mirror.accountID) else { throw CloudError.message(L("Vuelve a conectar la cuenta de este reflejo.")) }
         let rules = exclusions(of: mirror)
         let scan = try await blockingIO { try MirrorPlanner.scan(url, exclusions: rules) }
-        let snapshot = try await RemoteTree.snapshot(api, root: mirror.remoteFolderID, exclusions: rules)
-        var contents = ContentComparison.Result()
-        if mirror.options.compareChecksums {
-            contents = try await ContentComparison.compare(ContentComparison.candidates(local: scan.all, remote: snapshot.files, baseline: mirror.baseline),
-                                                           root: url, local: scan.all, remote: snapshot.files)
-        }
-        let plan = DownloadMirrorPlanner.plan(local: scan.all, remote: snapshot.files, keys: snapshot.keys, baseline: mirror.baseline,
+        let kept = followChanges ? await remoteTree(mirror.id, side: Self.remoteSide) : nil
+        var tree = try await RemoteFeed.tree(api, root: mirror.remoteFolderID, exclusions: rules, state: kept, maxAge: fullWalkInterval)
+        func plan(_ snapshot: RemoteTree.Snapshot) async throws -> DownloadMirrorPlan {
+            var contents = ContentComparison.Result()
+            if mirror.options.compareChecksums {
+                contents = try await ContentComparison.compare(ContentComparison.candidates(local: scan.all, remote: snapshot.files, baseline: mirror.baseline),
+                                                               root: url, local: scan.all, remote: snapshot.files)
+            }
+            return DownloadMirrorPlanner.plan(local: scan.all, remote: snapshot.files, keys: snapshot.keys, baseline: mirror.baseline,
                                               exclusions: rules, exact: mirror.options.exact, contents: contents)
-        return (plan, snapshot, scan)
+        }
+        var result = try await plan(tree.snapshot)
+        // What the cloud no longer has is only ever decided on a full listing: a plan from the feed that forgets or
+        // sends anything to the Trash is made again from a walk.
+        if tree.fromChanges, !(result.forget.isEmpty && result.trash.isEmpty && result.trashFolders.isEmpty) {
+            tree = try await RemoteFeed.walk(api, root: mirror.remoteFolderID, exclusions: rules)
+            result = try await plan(tree.snapshot)
+        }
+        if followChanges { keepRemoteTree(tree.state, side: Self.remoteSide, for: mirror.id) }
+        return (result, tree.snapshot, scan)
     }
 
     /// What a download job completed becomes this mirror's own: its baseline entry says what the cloud had and what

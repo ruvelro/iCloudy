@@ -98,6 +98,10 @@ final class CloudAPI {
     func storageQuota() async throws -> StorageQuota {
         return try await provider.storageQuota()
     }
+    /// The change feed mirrors follow instead of walking the tree; see `RemoteFeed`.
+    var changeFeedScope: ChangeFeedScope? { provider.changeFeedScope }
+    func changeCursor(root: String) async throws -> String { try await provider.changeCursor(root: root) }
+    func changes(since cursor: String, root: String) async throws -> ChangePage { try await provider.changes(since: cursor, root: root) }
     /// Every download ends checked against the listed size and, when `checksum` allows it and the provider listed
     /// one, its checksum. A copy that fails the check is deleted before the error reaches the caller.
     @discardableResult

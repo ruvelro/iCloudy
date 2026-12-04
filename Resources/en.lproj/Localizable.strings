@@ -2422,3 +2422,8 @@
 "«%@» envía a la papelera del destino lo que ya no está en el origen. Para ejecutarlo desde la línea de órdenes, añade --yes." = "“%@” sends to the destination's trash what is no longer at the source. To run it from the command line, add --yes.";
 "No se pudo leer qué archivos tienes en el Mac: %@ Las marcas verdes empiezan vacías." = "Which files you have on this Mac could not be read: %@ The green marks start empty.";
 "No se pudo guardar qué archivos tienes en el Mac: %@" = "Which files you have on this Mac could not be saved: %@";
+"%@ no informa de los cambios de sus carpetas." = "%@ does not report changes to its folders.";
+"Google Drive no devolvió el punto de partida de sus cambios." = "Google Drive did not return a starting point for its changes.";
+"OneDrive no devolvió el punto de partida de sus cambios." = "OneDrive did not return a starting point for its changes.";
+"Dropbox no devolvió el punto de partida de sus cambios." = "Dropbox did not return a starting point for its changes.";
+"Box no devolvió el punto de partida de sus cambios." = "Box did not return a starting point for its changes.";

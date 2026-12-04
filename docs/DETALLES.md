@@ -166,6 +166,37 @@ Los tres se manejan desde el menú contextual de cada reflejo en la sección «R
 - No es una estimación aparte, sino el mismo planificador que usa la sincronización. En ambos sentidos se lista la nube y se pasa todo por `TwoWayPlanner.plan` con la misma línea base y las mismas reglas que usará la pasada; una prueba comprueba que el plan de la vista previa es exactamente el que ejecuta la pasada siguiente y que la vista previa no cambia nada en ningún lado. Si la pasada se detendría por borrar la mayor parte de un lado, la vista previa lo avisa y aun así muestra qué borraría.
 - En un sentido, la vista previa se calcula solo con la carpeta del Mac, igual que el planificador de ese modo: lo nuevo o cambiado desde la última subida. Lo que ya exista en la nube con el mismo nombre y no haya subido este reflejo no se puede saber sin preguntar, y se sigue preguntando durante la subida con el diálogo de siempre. Si hay una subida del reflejo a medias en la cola, lo dice, porque la siguiente sincronización reanudará esa antes de volver a comparar.
 
+### Cambios de la nube sin recorrerla entera
+
+Los reflejos que leen la nube (de descarga, en ambos sentidos y entre dos nubes) ya no la recorren carpeta por carpeta
+en cada pasada ni en cada consulta de cinco minutos cuando el proveedor sabe decir qué cambió:
+
+- **Proveedores.** Google Drive (`changes.list` desde el token de `changes.getStartPageToken`, con las unidades
+  compartidas como en los listados; una cuenta de unidad compartida sigue esa unidad), OneDrive y SharePoint (el
+  `delta` de la raíz de la unidad, porque las cuentas de empresa no lo ofrecen por carpeta; un 410 obliga a recorrer),
+  Dropbox (`list_folder` recursivo de la carpeta del reflejo con lo borrado, y luego `list_folder/continue`; un
+  `reset` obliga a recorrer) y Box (eventos `changes` desde `stream_position=now`). Los demás siguen recorriendo.
+- **Qué se guarda.** Tras cada recorrido completo, el árbol remoto (ruta → elemento, carpetas listadas) y el cursor
+  pedido justo antes de empezar, en `mirrors/feeds/<id>.json`. En la pasada siguiente se piden los cambios desde ese
+  cursor y se aplican: solo lo que cae dentro de la carpeta del reflejo y fuera de las carpetas excluidas, con los
+  renombrados y movimientos llevados a todo lo que cuelga de ellos. Una carpeta que entra desde otro sitio se lista,
+  porque el aviso de Drive, OneDrive o Box no dice qué trae dentro. El resultado es lo mismo que daría un recorrido,
+  y los planificadores no cambian.
+- **Cuándo se recorre igualmente.** Sin árbol guardado; si tiene más de 24 horas desde el último recorrido completo
+  (`MirrorManager.fullWalkInterval`); si el proveedor pide empezar de nuevo, falla o dice algo que no se entiende; si
+  un cambio no se puede situar (un padre desconocido en Dropbox, un elemento en dos carpetas, dos elementos con el
+  mismo nombre, uno conocido sin padre, o, en Box, el mismo elemento en dos estados distintos en una tanda, porque Box
+  no garantiza el orden de sus eventos); y si el recorrido completo del que salió tenía nombres repetidos. Cambiar las
+  exclusiones o quitar el reflejo borra el árbol guardado, y por encima de 100 000 elementos no se guarda.
+- **Los borrados, siempre con un recorrido.** Un fallo del aviso nunca hace pasar algo por borrado: un plan hecho con
+  los cambios que manda algo a la papelera de cualquiera de los dos lados, que olvida una entrada de la línea base, o
+  que el freno de borrados masivos pararía, se rehace entero con un recorrido completo antes de tocar nada. Y si, tras
+  subir, el aviso aún no trae lo subido, las fechas de la línea base se completan con un recorrido.
+- **La consulta de cinco minutos** pregunta solo por los cambios. Si ninguno cae dentro del reflejo, no se planifica
+  nada ni se lista ninguna carpeta. Corre la pasada completa, como siempre, si la anterior falló, si hay otra en
+  marcha o esperando, sin árbol guardado, y en los espejos exactos de descarga, que también reponen lo que cambió en
+  el Mac y no tienen quien lo vigile. «Cambios pendientes…» y la verificación siguen recorriendo la nube entera.
+
 ## Pestañas y doble panel
 
 - **Dónde vive el estado.** Lo que antes era un único juego de propiedades del modelo (cuenta, colección, ruta, listado, filtro, orden, modo de vista, selección y carga) es ahora un `BrowserState` por pestaña. Cada panel (`ExplorerPane`) tiene sus pestañas y la ventana (`ExplorerWorkspace`) tiene uno o dos paneles y sabe cuál tiene el foco. Las propiedades de siempre de `AppModel` (`path`, `files`, `account`, `folderID`, `canWrite`, `location`…) siguen existiendo y leen la pestaña activa del panel con el foco, así que la vista previa, la barra de estado, los favoritos, Spotlight, lo que se suelta en el Dock, el menú Servicios y Atajos trabajan siempre sobre «la carpeta abierta» que se ve con el foco. Cada pestaña pide su propio listado y la respuesta se escribe en esa pestaña aunque el foco se haya ido a otra; si la pestaña se cerró o cambió de sitio, la respuesta se descarta.

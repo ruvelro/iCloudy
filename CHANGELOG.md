@@ -5,6 +5,15 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
 
 ## Sin publicar
 
+### Añadido
+
+- **Los reflejos siguen los cambios de la nube en vez de recorrerla entera.** Con Google Drive, OneDrive, Dropbox y
+  Box, los reflejos de descarga, en ambos sentidos y entre dos nubes guardan el árbol remoto y, en cada pasada y en la
+  consulta de cada cinco minutos, piden solo lo que cambió desde la anterior. Si nada cambió dentro del reflejo, la
+  consulta no planifica ni lista nada. Ante cualquier duda (el proveedor pide empezar de nuevo, un cambio que no se
+  puede situar, más de 24 horas sin un recorrido completo) se recorre como siempre, y un plan que borraría algo se
+  rehace con un recorrido completo antes de tocar nada. Detalles en [DETALLES.md](docs/DETALLES.md).
+
 ### Corregido: formas de perder archivos al sincronizar
 
 Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:
