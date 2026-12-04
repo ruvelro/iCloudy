@@ -2592,7 +2592,6 @@
 "Obtiene el token con un programa («bearer_token_command»), y iCloudy no ejecuta programas." = "It gets its token from a program (“bearer_token_command”), and iCloudy does not run programs.";
 "Pide TLS implícito y explícito a la vez, y rclone tampoco lo acepta." = "It asks for implicit and explicit TLS at once, which rclone does not accept either.";
 "Preparando el archivo…" = "Preparing the file…";
-"Reflejos" = "Mirrors";
 "Remotos de rclone" = "rclone remotes";
 "Se añade pidiendo iniciar sesión." = "Added, asking to sign in.";
 "Se añade y empieza a sincronizar." = "Added, and starts syncing.";

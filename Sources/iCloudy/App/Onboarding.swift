@@ -40,11 +40,8 @@ final class Onboarding {
     }
 }
 
-/// Something more the welcome can offer besides connecting a cloud, registered by the feature that provides it.
-///
-/// HOOK for «Importar de rclone» and «Exportar/importar configuración», which live in Configuración and are being
-/// written separately: once they exist, they append an entry here at launch (for example from `AppModel.init`) and
-/// the welcome shows it under the clouds. Nothing in the welcome depends on them; with the list empty it shows nothing.
+/// Something more the welcome can offer besides connecting a cloud: the ways in that bring accounts from elsewhere,
+/// shown under the clouds. Each opens the same sheet as its item in the File menu.
 struct WelcomeAction: Identifiable {
     let id: String
     let title: String
@@ -54,5 +51,10 @@ struct WelcomeAction: Identifiable {
 
 @MainActor
 enum WelcomeHooks {
-    static var actions: [WelcomeAction] = []
+    static var actions: [WelcomeAction] = [
+        WelcomeAction(id: "rclone", title: L("Importar remotos de rclone…"), symbol: "square.and.arrow.down.on.square",
+                      action: { $0.ui.configTransfer = .rclone }),
+        WelcomeAction(id: "configuration", title: L("Importar una configuración…"), symbol: "doc.badge.gearshape",
+                      action: { $0.ui.configTransfer = .importArchive }),
+    ]
 }

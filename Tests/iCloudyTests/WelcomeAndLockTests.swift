@@ -87,6 +87,15 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertEqual(model.ui.serverPreset, preset)
         XCTAssertEqual(model.ui.serverLogin, preset?.cloud)
     }
+
+    func testTheWelcomeOffersToBringAccountsFromRcloneOrASavedConfiguration() {
+        XCTAssertEqual(WelcomeHooks.actions.map(\.id), ["rclone", "configuration"])
+        let model = AppModel()
+        WelcomeHooks.actions[0].action(model)
+        XCTAssertEqual(model.ui.configTransfer, .rclone)
+        WelcomeHooks.actions[1].action(model)
+        XCTAssertEqual(model.ui.configTransfer, .importArchive)
+    }
 }
 
 /// «Bloquear iCloudy»: the state machine, with its clock, its authenticator and its notifications in the test's hands.

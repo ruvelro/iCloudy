@@ -68,9 +68,10 @@ struct iCloudyApp: App {
               }.disabled(model.appLock.isLocked)
             }
             CommandGroup(replacing: .importExport) {
-                Button("Importar remotos de rclone…") { model.ui.configTransfer = .rclone }
-                Button("Importar una configuración…") { model.ui.configTransfer = .importArchive }
-                Button("Exportar la configuración…") { model.ui.configTransfer = .export }
+                // Locked, none of them: the sheets would show account names and a configuration could be exported.
+                Button("Importar remotos de rclone…") { model.ui.configTransfer = .rclone }.disabled(model.appLock.isLocked)
+                Button("Importar una configuración…") { model.ui.configTransfer = .importArchive }.disabled(model.appLock.isLocked)
+                Button("Exportar la configuración…") { model.ui.configTransfer = .export }.disabled(model.appLock.isLocked)
             }
             CommandGroup(replacing: .saveItem) {
                 // ⌘W closes a tab while there are others and the window with the last one. Any other window with
