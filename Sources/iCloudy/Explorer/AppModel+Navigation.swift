@@ -171,13 +171,21 @@ extension AppModel {
         }
         let parent = state.folderID
         // Show what was there last time at once; the provider's answer replaces it when it arrives.
-        let cached = !fresh && Prefs.bool(Prefs.listingCache, default: true) && state.files.isEmpty ? listings.cached(accountID: account.id, parent: parent) : nil
+        // Memory answers here; the disk, up to megabytes of JSON, is read off the main thread before the provider is asked.
+        let wantsCache = !fresh && Prefs.bool(Prefs.listingCache, default: true) && state.files.isEmpty
+        let cached = wantsCache ? listings.cachedInMemory(accountID: account.id, parent: parent) : nil
         workspace.update(id) { tab in
             tab.loading = true
             if let cached { tab.files = cached; tab.showingCachedListing = true }
             else if fresh { tab.showingCachedListing = false }
         }
         navigationTasks[id] = Task {
+            if wantsCache, cached == nil, let stored = await listings.load(accountID: account.id, parent: parent), isAwaited(requestID, by: id) {
+                workspace.update(id) { tab in
+                    guard tab.files.isEmpty else { return }
+                    tab.files = stored; tab.showingCachedListing = true
+                }
+            }
             do {
                 // Intermediate pages appear as they arrive; `loading` stays on until the last one.
                 let result = try await client(account).list(parent: parent) { partial in

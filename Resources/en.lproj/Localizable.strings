@@ -2405,3 +2405,5 @@
 "en marcha" = "running";
 "No se puede leer la carpeta %@." = "The folder %@ cannot be read.";
 "No se puede leer «%@»: %@. No se ha sincronizado nada, para no tomar lo que no se ve por borrado." = "“%@” cannot be read: %@. Nothing was synced, so that what cannot be seen is not taken for deleted.";
+"No se pudo leer qué archivos tienes en el Mac: %@ Las marcas verdes empiezan vacías." = "Which files you have on this Mac could not be read: %@ The green marks start empty.";
+"No se pudo guardar qué archivos tienes en el Mac: %@" = "Which files you have on this Mac could not be saved: %@";

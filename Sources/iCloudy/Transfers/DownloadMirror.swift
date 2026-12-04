@@ -217,7 +217,11 @@ extension MirrorManager {
     func absorbDownload(_ transfer: Transfer, at index: Int) {
         guard let keys = mirrors[index].pendingKeys, let planned = mirrors[index].pendingRemote else { return }
         let url = resolvedURL(mirrors[index])
-        let stamps = (try? MirrorPlanner.scan(url, exclusions: exclusions(of: mirrors[index])).all) ?? [:]
+        // The scan stays on the main actor: both callers (the queue's `didFinish` and `noteFailures`) must leave the
+        // baseline complete before they clear the active job and maybe plan the next run, which reads it. Moving it
+        // off would mean making those hooks asynchronous. A job that completed nothing skips it.
+        let completedAny = keys.keys.contains { transfer.completedPaths.contains($0) }
+        let stamps = completedAny ? (try? MirrorPlanner.scan(url, exclusions: exclusions(of: mirrors[index])).all) ?? [:] : [:]
         var report = mirrors[index].lastReport ?? SyncReport()
         for (key, path) in keys where transfer.completedPaths.contains(key) {
             guard var entry = planned[path] else { continue }

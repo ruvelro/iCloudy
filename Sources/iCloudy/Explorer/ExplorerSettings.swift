@@ -101,10 +101,13 @@ extension CloudFile {
 extension AppModel {
     /// The Estado column and the inspector's summary: what iCloudy knows about this item beyond the cloud listing.
     func statusDescription(_ file: CloudFile, in tab: BrowserState) -> String {
+        statusDescription(file, in: tab, local: localStatus(file, in: tab), offline: offlineStatus(file, in: tab))
+    }
+    /// The same, from the states a caller already has.
+    func statusDescription(_ file: CloudFile, in tab: BrowserState, local: LocalCopyStatus, offline: OfflineStatus?) -> String {
         var parts: [String] = []
-        let local = localStatus(file, in: tab)
         if !file.isFolder, local != .cloudOnly { parts.append(local.label) }
-        if let offline = offlineStatus(file, in: tab) { parts.append(offline.label) }
+        if let offline { parts.append(offline.label) }
         if let id = tab.accountID, let session = editor.session(accountID: id, fileID: file.id) { parts.append(session.stateTitle) }
         return parts.isEmpty ? (file.isFolder ? "" : L("Solo en la nube")) : parts.joined(separator: " · ")
     }
