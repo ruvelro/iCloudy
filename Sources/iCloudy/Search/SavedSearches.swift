@@ -47,6 +47,21 @@ final class SavedSearches {
     }
     func remove(_ id: SavedSearch.ID) { items.removeAll { $0.id == id }; persist() }
 
+    /// Searches from an imported configuration. Unlike saving by hand, a name that exists keeps the search it has.
+    @discardableResult
+    func adopt(_ incoming: [SavedSearch]) -> Int {
+        var added = 0
+        for search in incoming where !items.contains(where: { $0.name.localizedCaseInsensitiveCompare(search.name) == .orderedSame }) {
+            var copy = search
+            if items.contains(where: { $0.id == copy.id }) { copy.id = UUID() }
+            items.append(copy); added += 1
+        }
+        guard added > 0 else { return 0 }
+        items.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        persist()
+        return added
+    }
+
     private func persist() {
         do { try LocalStore.save(StoreEnvelope(items), to: url); failure = nil }
         catch { failure = L("No se pudieron guardar las búsquedas: \(error.localizedDescription)") }

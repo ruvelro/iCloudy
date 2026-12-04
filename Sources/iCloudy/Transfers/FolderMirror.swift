@@ -418,6 +418,16 @@ final class MirrorManager {
         watch(mirror)
         scheduleSync(mirror.id, immediate: true)
     }
+    /// A mirror from an imported configuration, as it comes: a paused one waits for the person, the others start.
+    /// The import has already left out a folder that is mirrored here.
+    func insertImported(_ mirror: FolderMirror) {
+        guard !mirrors.contains(where: { $0.id == mirror.id }) else { return }
+        mirrors.append(mirror)
+        persist(mirror.id)
+        guard !mirror.paused else { return }
+        watch(mirror)
+        scheduleSync(mirror.id, immediate: true)
+    }
     func remove(_ id: UUID) {
         let transfer = mirrors.first(where: { $0.id == id })?.activeTransferID
         // A pair's staging folder is its own; the queue's sweep leaves it alone, so it goes with the pair.

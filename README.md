@@ -181,6 +181,8 @@ cancelable y limpieza al cerrar.
 | **Más Atajos** | Subir a una ruta, crear carpetas, mover, enviar a la papelera (con confirmación), buscar devolviendo resultados, sincronizar un reflejo y enlaces con caducidad, con frases en castellano e inglés. |
 | **Spotlight completo** | Opcional por cuenta: los nombres de todo el árbol, hasta un límite, además de lo abierto y los favoritos. |
 | **AppleScript** | `list accounts`, `show "Dropbox:/Fotos"` y `search for "factura"`. |
+| **Importar de rclone** | Los remotos WebDAV, SFTP, FTP, S3 y Azure de tu `rclone.conf` pasan a ser cuentas, con sus contraseñas (rclone solo las ofusca); los de Drive, OneDrive, Dropbox, Box y pCloud se conectan con el inicio de sesión de iCloudy, sin reutilizar los tokens de rclone. Revisas cada uno antes de guardar nada — [cómo](docs/IMPORTAR.md). |
+| **Exportar e importar la configuración** | Cuentas, reflejos, trabajos, favoritos, búsquedas y ajustes en un archivo para otro Mac; las contraseñas, solo si lo pides, cifradas con scrypt y AES-256-GCM. Al importar no se pisa nada de lo que ya tienes — [cómo](docs/IMPORTAR.md). |
 
 <br>
 
@@ -283,6 +285,7 @@ que un paquete compilado no se comparte con nadie a quien no le darías también
 | [pCloud](docs/PCLOUD.md) | API, regiones y registro del cliente |
 | [Cifrado](docs/CIFRADO.md) | Bóvedas compatibles con Cryptomator: qué protege y qué no |
 | [Diagnóstico](docs/DIAGNOSTICO.md) | Niveles, qué se oculta y qué se exporta |
+| [Importar y exportar](docs/IMPORTAR.md) | Remotos de rclone y la configuración de iCloudy: qué se lleva y qué no |
 | [Seguridad](SECURITY.md) | Qué criptografía es del sistema, cuál es propia y cómo avisar de un fallo |
 
 <br>
