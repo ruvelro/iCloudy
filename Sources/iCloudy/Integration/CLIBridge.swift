@@ -88,6 +88,11 @@ final class CLIBridge {
         let nonce = request.nonce
         func reply(_ message: CLIMessage) async throws { try await socket.send(CLIFrame.message(message).encoded()) }
         do {
+            // Locked, nothing is listed, sent, run or paired: the dialog to pair would itself show over the lock.
+            if model.appLock.refuses() {
+                try await reply(CLIMessage(nonce: nonce, ok: false, error: AppLockError.locked.localizedDescription))
+                return
+            }
             if pairing {
                 try await reply(try await pair(nonce: nonce))
                 return

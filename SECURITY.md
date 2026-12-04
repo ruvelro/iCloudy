@@ -66,6 +66,30 @@ primitivas de la tabla de arriba:
   repetidamente, pero es el punto más débil que queda y está anotado para sustituirlo.
 - **Diagnóstico**: el redactor falla cerrado: lo que no sabe clasificar no se exporta.
 
+## El bloqueo de iCloudy
+
+«Bloquear iCloudy» (Configuración › Bloqueo, apagado por omisión) pide Touch ID o la contraseña del Mac
+(`LAPolicy.deviceOwnerAuthentication`) al abrir la app y, según se elija, tras 1, 5, 15 o 60 minutos sin usarla y al
+dormir el Mac, apagar las pantallas, bloquear la pantalla o cambiar de usuario. Activarlo pide la comprobación una vez,
+para que nadie se quede fuera; si el Mac no puede hacerla, el ajuste aparece desactivado con el motivo.
+
+**Lo que protege**, mientras está bloqueada:
+
+- La ventana muestra el candado *en lugar* de su contenido, no encima: no quedan nombres de archivo debajo para la
+  miniatura de la ventana, Mission Control ni VoiceOver. La vista previa y las demás ventanas (Configuración, Trabajos
+  guardados) se cierran, y si se vuelven a abrir enseñan el candado.
+- Los menús no nombran favoritos ni carpetas recientes y sus órdenes no actúan; el icono de la barra de menús no
+  muestra cuentas, búsquedas, trabajos ni nombres de lo que se transfiere.
+- Todo lo que llega de fuera se rechaza con el mismo aviso: enlaces `icloudy://`, la línea de órdenes (también
+  `icloudy pair`), AppleScript, Atajos y sus listas de elementos, «Subir a iCloudy» del menú Servicios, archivos
+  soltados en el Dock y resultados de Spotlight. La puerta común es `ColdStart.model()`; los enlaces y la línea de
+  órdenes, que responden por su cuenta, lo comprueban en `AppModel.handle(_:)` y `CLIBridge.handle`.
+
+**Lo que no protege**: es un bloqueo de la interfaz. Los archivos descargados, las copias sin conexión, los
+almacenes de Application Support y las credenciales del Llavero no se cifran de nuevo; la extensión del Finder (otro
+proceso) sigue sirviendo archivos; las entradas que Spotlight ya tiene siguen en su índice; y las transferencias y los
+reflejos continúan en segundo plano, a propósito. iCloudy no ve ni guarda la contraseña del Mac: la comprueba macOS.
+
 ## Lo que no se promete
 
 iCloudy no está auditado por terceros. Los proveedores sin API pública (Mega, O2) pueden cambiar sin aviso, y su

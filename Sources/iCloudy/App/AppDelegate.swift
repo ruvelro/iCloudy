@@ -19,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @MainActor @objc func handleGetURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue, let url = URL(string: text) else { return }
-        ColdStart.deliver { model in Task { await model.handle(url) } }
+        // `handle` answers a locked app itself, so a command-line request hears why instead of waiting.
+        ColdStart.deliver(evenWhenLocked: true) { model in Task { await model.handle(url) } }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)

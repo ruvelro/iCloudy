@@ -136,10 +136,17 @@ extension ExplorerView {
             .clipped().opacity(sidebarVisible ? 1 : 0)
             .accessibilityHidden(!sidebarVisible).allowsHitTesting(sidebarVisible)
             Group {
-            if model.ui.showGlobalSearch {
+            // No account yet, or none left: the welcome, with every kind of cloud to start from (Views/Welcome).
+            if model.showsWelcome {
+                WelcomeView(model: model)
+            } else if model.ui.showGlobalSearch {
                 GlobalSearchView(model: model, search: model.globalSearch, saved: model.savedSearches)
             } else {
             VStack(spacing: 0) {
+                if model.onboarding.offersNextSteps {
+                    NextStepsBanner(model: model) { sidebarTab = .favourites }
+                    Divider()
+                }
                 // With one pane its header spans the transfers drawer, as it always did; with two, each pane has
                 // its own tabs and header and they sit beside the drawer.
                 if !model.isSplit {

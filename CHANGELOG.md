@@ -5,6 +5,19 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
 
 ## Sin publicar
 
+### Añadido
+
+- **Bienvenida guiada.** Sin ninguna cuenta (el primer arranque, o tras desconectar la última), la ventana enseña qué
+  es iCloudy, cada tipo de nube agrupado —nubes personales, servidores y NAS, almacenamiento de objetos y
+  experimentales—, cada uno con su forma de conectar de siempre, los servidores con la dirección ya puesta, la cuenta
+  de demostración y una línea sobre privacidad (sin servidores intermedios). Tras conectar la primera cuenta ofrece tres
+  ideas para seguir: favoritos, reflejos y el icono de la barra de menús.
+- **Bloquear iCloudy con Touch ID o la contraseña del Mac** (Configuración › Bloqueo, apagado por omisión): al abrir,
+  tras 1, 5, 15 o 60 minutos sin uso y al dormir el Mac o bloquear la pantalla. Bloqueada, la ventana muestra el
+  candado en lugar de los archivos, el menú de la barra no enseña cuentas, y los enlaces, la línea de órdenes,
+  AppleScript, Atajos, Servicios, el Dock y Spotlight se rechazan con un aviso claro hasta desbloquear. Las
+  transferencias y los reflejos siguen. Es un bloqueo de la interfaz: el disco y el Llavero no se cifran de nuevo.
+
 ### Corregido: formas de perder archivos al sincronizar
 
 Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:

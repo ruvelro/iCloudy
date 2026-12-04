@@ -126,6 +126,8 @@ cancelable y limpieza al cerrar.
 | **Integrado en macOS** | Icono en la barra de menús, «Subir a iCloudy» en el menú Servicios, soltar en el Dock, Spotlight y Atajos (también desde Automator, con «Ejecutar atajo»). |
 | **Unidades compartidas** | Unidades compartidas de Google y bibliotecas de SharePoint, sin volver a iniciar sesión. |
 | **En dos idiomas** | Castellano e inglés, y añadir otro es soltar un `.lproj`. |
+| **Bienvenida guiada** | Sin ninguna cuenta, la ventana enseña cada tipo de nube agrupado (personales, servidores y NAS, almacenamiento, experimentales), los servidores con la dirección ya puesta y la demo; tras la primera cuenta, tres ideas para seguir. |
+| **Bloquear iCloudy** | Opcional: Touch ID o la contraseña del Mac al abrir, tras un rato sin uso o al bloquear la pantalla. Bloqueada, la ventana y el menú no enseñan archivos ni cuentas y los enlaces, Atajos, AppleScript, Servicios y la línea de órdenes esperan; las transferencias siguen. |
 
 ### 🆕 Nuevo en la 0.6
 
@@ -227,6 +229,8 @@ que un paquete compilado no se comparte con nadie a quien no le darías también
 - **No se indexan contenidos.** Spotlight recibe el nombre y la ubicación de lo que abres y de tus favoritos, nunca
   lo que hay dentro de los archivos.
 - **Sin telemetría.** Ninguna.
+- **Bloqueo opcional con Touch ID o la contraseña del Mac.** Es un bloqueo de la interfaz, no un cifrado más: lo que
+  hay en el disco y en el Llavero queda como estaba. Ver [SECURITY.md](SECURITY.md).
 
 <br>
 

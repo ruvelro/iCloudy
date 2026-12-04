@@ -19,8 +19,14 @@ enum ColdStart {
     static let timeout: Duration = .seconds(60)
     private static let poll: Duration = .milliseconds(20)
 
-    /// The running model once its accounts are loaded.
-    static func model() async throws -> AppModel { try await ready(timeout: timeout) { AppModel.shared } }
+    /// The running model once its accounts are loaded, and only while iCloudy is not locked: every entry point from
+    /// outside the window (Shortcuts, AppleScript, Services, Dock drops) comes through here, so a locked app answers
+    /// all of them with `AppLockError.locked` in one place.
+    static func model(evenWhenLocked: Bool = false) async throws -> AppModel {
+        let model = try await ready(timeout: timeout) { AppModel.shared }
+        if !evenWhenLocked { try model.appLock.requireUnlocked() }
+        return model
+    }
 
     /// Waits until `lookup` returns a model that has finished loading its accounts.
     static func ready<Model: AccountLoading>(timeout: Duration, lookup: () -> Model?) async throws -> Model {
@@ -38,15 +44,19 @@ enum ColdStart {
 
     /// Runs a request that came from outside the window as soon as the accounts are there, or explains why it could
     /// not. The request is never dropped silently.
-    static func deliver(_ action: @escaping @MainActor (AppModel) -> Void) {
+    /// `evenWhenLocked` is for the one caller that answers a locked app itself: links, whose command-line requests
+    /// must hear the refusal on their own socket.
+    static func deliver(evenWhenLocked: Bool = false, _ action: @escaping @MainActor (AppModel) -> Void) {
         Task { @MainActor in
-            do { action(try await model()) }
+            do { action(try await model(evenWhenLocked: evenWhenLocked)) }
             catch { report(error) }
         }
     }
 
     /// Shows the reason in the window's alert, or in an alert of its own when there is no model to show it.
     static func report(_ error: Error) {
+        // The lock screen already says what was refused; an alert would wait behind it and pop up after unlocking.
+        if error as? AppLockError != nil, AppModel.shared != nil { NSApp?.activate(ignoringOtherApps: true); return }
         NSApp.activate(ignoringOtherApps: true)
         if let model = AppModel.shared { model.error = error.localizedDescription; return }
         let alert = NSAlert()

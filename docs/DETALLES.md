@@ -213,6 +213,23 @@ La configuración local queda fuera de Git y se incorpora al `.app` al compilar.
 - Una sola ventana. Interfaz localizable: el castellano es el idioma de desarrollo y las claves son las propias frases, las vistas SwiftUI usan `LocalizedStringKey` y los mensajes del modelo pasan por `L()` (`String(localized:)`). Se incluye una traducción completa al inglés en `Resources/en.lproj`, que el script copia al paquete; una frase sin traducción se muestra en castellano. La tabla se genera contra la lista de claves que emite el propio compilador, así que los especificadores de formato son los de verdad, y una prueba comprueba que no haya claves repetidas ni mensajes del modelo sin traducir. Otra cubre las claves que se forman en tiempo de ejecución (filtros de búsqueda, iconos de cuenta), que el compilador no ve. Fechas relativas y tamaños usan el idioma y la región del sistema; solo los formatos de protocolo fijan `en_US_POSIX`. Para otro idioma basta añadir su `.lproj`.
 - Con la vista previa abierta, la selección se sigue tras una pausa de 350 ms para que recorrer la lista con las flechas no descargue cada archivo intermedio.
 
+## Bienvenida y bloqueo
+
+- **Bienvenida** (`Views/Welcome/WelcomeView.swift`, `App/Onboarding.swift`): con cero cuentas la zona de archivos
+  muestra la bienvenida en vez del explorador. En el primer arranque sale enseguida (no hay Llavero que esperar); en los
+  siguientes, solo cuando la lectura de las cuentas termina sin ninguna, para no parpadear. Cada mosaico llama a
+  `AppModel.beginConnecting(_:)`, la misma entrada que la hoja «Añadir cuenta», y las hojas de conexión
+  (`ConnectFlowSheets`) se comparten entre las dos. Al pasar de cero cuentas a una se ofrecen tres ideas (favoritos,
+  reflejos, icono de la barra de menús) hasta que se cierran, y ya no vuelven. Si se desconecta la última cuenta,
+  vuelve la bienvenida. `WelcomeHooks.actions` deja que otras funciones (importar de rclone, importar la configuración)
+  añadan su botón sin que la bienvenida dependa de ellas.
+- **Bloqueo** (`App/AppLock.swift`): una máquina de estados con reloj y autenticador inyectables. `start()` la conecta
+  a `NSWorkspace` (dormir, pantallas dormidas, cambio de usuario), a la notificación distribuida
+  `com.apple.screenIsLocked`, a la actividad de teclado y ratón dentro de la app (un monitor local de eventos) y a un
+  temporizador de 15 s; al volver a la app se comprueba el tiempo sin uso, porque el temporizador no corre con el Mac
+  dormido. ⌃⌘L bloquea a mano. Las ventanas se envuelven en `LockGate`, que sustituye el contenido por `LockView`.
+  Las transferencias y los reflejos no se detienen. El alcance y los límites están en [SECURITY.md](../SECURITY.md).
+
 ## Disponible sin conexión
 
 Un archivo o una carpeta se marcan desde su menú contextual con «Disponible sin conexión». iCloudy guarda entonces una copia gestionada dentro de su propio contenedor, en `Application Support/iCloudy/Offline/<cuenta>/<carpeta del elemento>`, y la mantiene al día. La carpeta de cada elemento es un identificador aleatorio que no cambia nunca, así que renombrar o mover el elemento en la nube no mueve nada en disco hasta la siguiente actualización, que coloca cada copia con su nombre nuevo. El índice de lo marcado y de cada copia vive en `offline.json`, junto al resto de datos de la app.

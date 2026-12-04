@@ -123,7 +123,11 @@ extension AppModel {
             // object when the model runs under the tests.
             switch command {
             case .cli, .cliOutdated: break
-            default: NSApp?.activate(ignoringOtherApps: true)
+            default:
+                NSApp?.activate(ignoringOtherApps: true)
+                // A locked iCloudy opens, searches and reveals nothing; the lock screen says what was refused. The
+                // command line's requests are refused by CLIBridge, on the companion's own socket.
+                guard !appLock.refuses() else { return }
             }
             switch command {
             case .open(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: false)
