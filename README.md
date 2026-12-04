@@ -112,7 +112,8 @@ una estrella.
 
 Vista previa con la barra espaciadora: PDF, imágenes, texto y código, audio, vídeo, documentos de Office e iWork vía
 Quick Look, y Google Docs, Sheets y Slides exportados al vuelo. Todo en solo lectura, con descarga temporal
-cancelable y limpieza al cerrar.
+cancelable y limpieza al cerrar. El audio y el vídeo de Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV, pCloud y
+SFTP empiezan a sonar sin esperar a la descarga: se leen por partes mientras se reproducen, sin copia en el Mac.
 
 ### 🗂️ Y además
 
@@ -139,6 +140,7 @@ cancelable y limpieza al cerrar.
 | **Trabajos guardados** | Transferencias con nombre que se repiten desde su ventana, la barra de menús o a una hora: orígenes del Mac o de la nube, un destino, política de conflictos, filtros, no repetir lo que ya está con la misma suma, verificar al terminar y, si se pide, llevar los borrados a la papelera del destino. Cada pasada va a la cola con su informe y su historial. |
 | **Plan e informe** | Antes de una transferencia grande, cuántos archivos y bytes son, el espacio que hace falta y los conflictos que ya existen. Al acabar, un informe archivo por archivo, exportable a CSV o JSON, con «Reintentar solo lo pendiente» y «Verificar lo copiado». |
 | **Descargas verificadas** | Cada descarga se comprueba contra el tamaño y la suma del proveedor (MD5, QuickXorHash, `content_hash`, SHA-1) antes de dejarla en su sitio. Si el archivo cambió mientras bajaba, se vuelve a pedir; si llegó dañado, no queda nada. |
+| **Descargas que se reanudan** | En Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV, pCloud y SFTP, un corte, un error del servidor o una transferencia en pausa siguen desde el último byte recibido, también tras cerrar la app, comprobando que es la misma versión del archivo. La suma se comprueba sobre el archivo entero. |
 | **Disponible sin conexión** | Archivos y carpetas marcados se guardan en el Mac y se mantienen al día, dentro del espacio que elijas. |
 | **Versiones** | Historial de versiones en Drive, OneDrive, Dropbox, Box, Nextcloud, pCloud y S3: ver, descargar, restaurar y borrar. |
 | **Enlaces públicos** | Ver, crear con caducidad o contraseña y revocar enlaces, por elemento o para toda la cuenta. |

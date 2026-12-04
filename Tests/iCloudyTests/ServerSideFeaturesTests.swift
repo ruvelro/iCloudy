@@ -176,6 +176,24 @@ final class ServerSideFeaturesTests: XCTestCase {
         XCTAssertFalse(AppModel.collections(for: stubbedAccount(.dropbox)).contains(.recent), "Dropbox has no recents API")
     }
 
+    func testAReceivedDropboxFileWithoutAPathDownloadsThroughItsSharedLink() async throws {
+        var calls: [(path: String, argument: String)] = []
+        StubProtocol.handler = { request in
+            calls.append((request.url!.path, request.value(forHTTPHeaderField: "Dropbox-API-Arg") ?? ""))
+            return (200, ["Content-Length": "4"], Data("hola".utf8))
+        }
+        let api = makeStubbedClient(.dropbox)
+        let root = try temporaryRoot()
+        let received = CloudFile(id: "id:abc", name: "Contrato.pdf", mime: "application/pdf", size: nil, modified: nil,
+                                 webURL: URL(string: "https://www.dropbox.com/scl/fi/x/Contrato.pdf"), isFolder: false)
+        try await api.download(file: received, to: root.appendingPathComponent("a.pdf"))
+        let own = CloudFile(id: "/notas.txt", name: "notas.txt", mime: "text/plain", size: nil, modified: nil, webURL: nil, isFolder: false)
+        try await api.download(file: own, to: root.appendingPathComponent("b.txt"))
+        XCTAssertEqual(calls.map(\.path), ["/2/sharing/get_shared_link_file", "/2/files/download"])
+        XCTAssertTrue(calls[0].argument.replacingOccurrences(of: "\\/", with: "/").contains("dropbox.com/scl/fi/x/Contrato.pdf"), calls[0].argument)
+        XCTAssertTrue(calls[1].argument.replacingOccurrences(of: "\\/", with: "/").contains("/notas.txt"), calls[1].argument)
+    }
+
     // MARK: - Dropbox: single-call uploads and conditional replacement
 
     func testASmallDropboxFileGoesUpInOneCallWithItsHash() async throws {

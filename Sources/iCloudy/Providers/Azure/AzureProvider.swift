@@ -378,6 +378,14 @@ extension AzureProvider {
     func uploadFile(local: URL, parent: String, name: String, replacing: String?, cursor: inout UploadCheckpoint, save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt {
         try await azureUpload(local: local, parent: parent, name: name, replacing: replacing, cursor: &cursor, save: save, progress: progress)
     }
+    /// Shared Key signs the range with the rest of the headers, so it goes in before signing, as `x-ms-range`.
+    /// Azure has no `If-Range`; the media player that reads by ranges needs none.
+    func rangeRequest(for file: CloudFile, from offset: Int64, through last: Int64?, ifRange: String?) async throws -> URLRequest {
+        let path = try object(file.id)
+        var call = AzureCall(container: path.bucket, blob: path.key)
+        if offset > 0 || last != nil { call.headers["x-ms-range"] = "bytes=\(offset)-" + (last.map(String.init) ?? "") }
+        return try signedRequest(call)
+    }
     func download(file: CloudFile, to destination: URL, exportMime: String?, maxBytes: Int64?, progress: @escaping (Int64, Int64) -> Void) async throws {
         try await azureDownload(file: file, to: destination, maxBytes: maxBytes, progress: progress)
     }

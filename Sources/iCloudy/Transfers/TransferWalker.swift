@@ -451,13 +451,15 @@ final class TransferWalker {
                     }
                 } catch let error as DownloadIntegrityError { try queue.recordFailedCheck(id, key: key, error); throw error }
                 catch {
-                    // Kept for the next attempt, unless the person cancelled the job: then nothing will continue it.
-                    keepPartial = resumable && (try? job().state) != .cancelled
+                    // Kept for the next attempt, unless the person cancelled the job or swept it out of the panel
+                    // («Limpiar» removes it from the queue): then nothing will continue it.
+                    keepPartial = resumable && (try? job().state).map { $0 != .cancelled } == true
                     throw error
                 }
             }
             try Task.checkCancellation()
             let destination = target, replacing = replace
+            if resumable { let partial = temporary; try await blockingIO { ResumableDownload.finish(partial) } }
             try await blockingIO {
                 if replacing && FileManager.default.fileExists(atPath: destination.path) { _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary) }
                 else { try FileManager.default.moveItem(at: temporary, to: destination) }

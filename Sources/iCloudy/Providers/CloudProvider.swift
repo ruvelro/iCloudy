@@ -41,6 +41,13 @@ protocol CloudProvider: CloudSession {
     var requiresVerifiedLegacyCheckpoint: Bool { get }
     func canResumeWithoutSource(_ checkpoint: UploadCheckpoint?) -> Bool
     func download(file: CloudFile, to destination: URL, exportMime: String?, maxBytes: Int64?, progress: @escaping (Int64, Int64) -> Void) async throws
+    /// The request for the bytes of `file` from `offset` to `last` (to the end when nil), carrying `If-Range` when
+    /// there is a validator. By default the content request with the headers added; a provider that signs its
+    /// headers (Azure) builds the range into what it signs.
+    func rangeRequest(for file: CloudFile, from offset: Int64, through last: Int64?, ifRange: String?) async throws -> URLRequest
+    /// Bytes `range` of `file`, for playing media without downloading it first. Only where
+    /// `CloudCapabilities.streamsMedia`; may return fewer bytes when the file ends before the range does.
+    func read(file: CloudFile, range: Range<Int64>) async throws -> Data
     /// The item as the provider describes it now, asked for after a download fails its check. nil when the provider
     /// has no cheap way to describe a single item, and the mismatch is then reported as it is.
     func currentMetadata(of file: CloudFile) async throws -> CloudFile?
@@ -85,8 +92,24 @@ extension CloudProvider {
     func rootID() async throws -> String { account.cloud.rootAlias }
     func availableDrives() async throws -> [RemoteDrive] { throw CloudError.message(L("\(account.cloud.title) no tiene unidades compartidas.")) }
     func remoteCopyStatus(_ url: URL) async throws -> RemoteCopy.State { throw CloudError.message(L("Este proveedor no usa copias asíncronas.")) }
+    /// A provider that declares `resumesDownloads` downloads by ranges that survive a failure, and a queue partial
+    /// carries on from its bytes; exports and the rest go in one GET.
     func download(file: CloudFile, to destination: URL, exportMime: String?, maxBytes: Int64?, progress: @escaping (Int64, Int64) -> Void) async throws {
-        try await downloadHTTP(contentRequest(for: file, exportMime: exportMime), to: destination, maxBytes: maxBytes, progress: progress)
+        guard exportMime == nil, !file.isGoogleDocument, account.capabilities.resumesDownloads else {
+            return try await downloadHTTP(contentRequest(for: file, exportMime: exportMime), to: destination, maxBytes: maxBytes, progress: progress)
+        }
+        try await downloadResuming(file, to: destination, maxBytes: maxBytes, progress: progress) { offset, validator in
+            try await self.rangeRequest(for: file, from: offset, through: nil, ifRange: validator)
+        }
+    }
+    func rangeRequest(for file: CloudFile, from offset: Int64, through last: Int64?, ifRange: String?) async throws -> URLRequest {
+        var request = try await contentRequest(for: file, exportMime: nil)
+        RangedDownload.apply(&request, from: offset, through: last, ifRange: ifRange)
+        return request
+    }
+    func read(file: CloudFile, range: Range<Int64>) async throws -> Data {
+        guard account.capabilities.streamsMedia else { throw CloudError.message(L("\(account.cloud.title) no permite reproducir por partes desde iCloudy.")) }
+        return try await readRange(range) { offset, last in try await self.rangeRequest(for: file, from: offset, through: last, ifRange: nil) }
     }
     func resumeCommittedUpload(local: URL, parent: String, name: String, replacing: String?, checkpoint: UploadCheckpoint?, save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt? { nil }
     func currentMetadata(of file: CloudFile) async throws -> CloudFile? { nil }

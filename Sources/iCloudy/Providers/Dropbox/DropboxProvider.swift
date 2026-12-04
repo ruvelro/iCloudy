@@ -413,9 +413,16 @@ extension DropboxProvider {
     }
 
     func contentRequest(for file: CloudFile, exportMime: String?) async throws -> URLRequest {
+        // A file someone shared with this account that is not in its Dropbox has no path, only an `id:`, which
+        // files/download does not reach; its shared link does (`DropboxProvider+Shared.swift` keeps it in `webURL`).
+        if Self.isReceivedWithoutPath(file), let link = file.webURL {
+            var request = try await request(URL(string: "https://content.dropboxapi.com/2/sharing/get_shared_link_file")!, method: "POST")
+            request.setValue(Self.asciiJSON(["url": link.absoluteString]), forHTTPHeaderField: "Dropbox-API-Arg")
+            return request
+        }
         var request = try await request(URL(string: "https://content.dropboxapi.com/2/files/download")!, method: "POST")
-                    request.setValue(Self.asciiJSON(["path": dropboxPath(file.id)]), forHTTPHeaderField: "Dropbox-API-Arg")
-                    return request
+        request.setValue(Self.asciiJSON(["path": dropboxPath(file.id)]), forHTTPHeaderField: "Dropbox-API-Arg")
+        return request
     }
 
     func currentMetadata(of file: CloudFile) async throws -> CloudFile? {

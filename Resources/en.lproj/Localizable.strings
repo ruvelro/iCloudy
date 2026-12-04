@@ -2485,3 +2485,12 @@
 "Con el botón derecho en una carpeta, «Añadir a favoritos». Se abren desde la barra lateral y con ⌃1…⌃9." = "Right-click a folder and choose “Add to favorites”. They open from the sidebar and with ⌃1…⌃9.";
 "Con el botón derecho en una carpeta de la nube, «Reflejar una carpeta local aquí…» la mantiene al día con una del Mac." = "Right-click a cloud folder: “Mirror a local folder here…” keeps it up to date with one on the Mac.";
 "Las transferencias y los atajos, a un clic aunque la ventana esté cerrada." = "Transfers and shortcuts one click away, even with the window closed.";
+"%@ no permite reproducir por partes desde iCloudy." = "%@ does not allow playing in pieces from iCloudy.";
+"El archivo terminó antes de lo anunciado." = "The file ended before its announced size.";
+"El servidor devolvió un fragmento incompleto." = "The server returned an incomplete piece.";
+"El servidor no termina de enviar el archivo." = "The server never finishes sending the file.";
+"Este archivo tiene %@. Se reproducirá por partes, sin guardar una copia en el Mac: solo se descarga lo que se reproduce. ¿Continuar?" = "This file is %@. It will play in pieces, without keeping a copy on this Mac: only what plays is downloaded. Continue?";
+"Este servidor no permite leer un archivo por partes." = "This server does not allow reading a file in pieces.";
+"Reproducir" = "Play";
+"Se pidió un fragmento fuera del archivo." = "A piece outside the file was requested.";
+"Solo lectura · Se reproduce por partes, sin copia en el Mac" = "Read only · Plays in pieces, with no copy on this Mac";

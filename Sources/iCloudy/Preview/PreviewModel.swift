@@ -8,7 +8,8 @@ enum PreviewKind: Equatable {
     case pdf, image(String), text
     /// Google Docs, Sheets and Slides exported to a temporary PDF through `files.export`.
     case exportedPDF
-    /// Audio or video played locally with AVKit after the whole file is downloaded; no streaming.
+    /// Audio or video played with AVKit: read by ranges while it plays where the provider can (`MediaStream`),
+    /// otherwise downloaded whole first.
     case media(String)
     /// Word, Excel, PowerPoint, RTF and iWork files rendered by Quick Look's own sandboxed previewer.
     case office(String)
@@ -101,6 +102,11 @@ final class PreviewModel: ObservableObject {
     @Published private(set) var received: Int64 = 0
     @Published private(set) var total: Int64 = 0
     @Published private(set) var localURL: URL?
+    /// The asset the player streams from, when audio or video plays by ranges instead of from a local copy.
+    @Published private(set) var streamAsset: AVURLAsset?
+    private var stream: MediaStream?
+    /// Set when streaming could not start, so the same file falls back to the full download.
+    private var streamRefused = false
     @Published private(set) var text: String?
     /// What the ready file is, so the window can pick the right viewer.
     var kind: PreviewKind? { file.flatMap(PreviewKind.forFile) }
@@ -126,8 +132,17 @@ final class PreviewModel: ObservableObject {
         catch { self.store = nil; initializationError = error.localizedDescription }
     }
     var authorizedLimit: Int64 { max(Self.automaticLimit, file?.size ?? 0) }
+    /// Audio and video play by ranges when the provider reads them (`streamsMedia`), their size is known (the player
+    /// needs the length) and there is no copy on this Mac to play instead. The consent above the automatic limit
+    /// still applies: playing it through moves as many bytes as downloading it.
+    var streams: Bool {
+        guard let file, case .media = PreviewKind.forFile(file), localCopy == nil, !streamRefused, let size = file.size, size > 0,
+              client?.account.capabilities.streamsMedia == true else { return false }
+        return true
+    }
     var confirmationText: String {
         let size = file?.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .decimal) } ?? L("tamaño desconocido")
+        if streams { return L("Este archivo tiene \(size). Se reproducirá por partes, sin guardar una copia en el Mac: solo se descarga lo que se reproduce. ¿Continuar?") }
         return L("Este archivo tiene \(size). Se descargará temporalmente, con un máximo de \(ByteCountFormatter.string(fromByteCount: authorizedLimit, countStyle: .decimal)). ¿Continuar?")
     }
     func open(file: CloudFile, account: Account, client: CloudAPI) {
@@ -143,6 +158,32 @@ final class PreviewModel: ObservableObject {
         else { start() }
     }
     func start() {
+        if streams { startStream() } else { startDownload() }
+    }
+    /// Plays by ranges: the player asks, `MediaStream` reads. Nothing touches the disk, so there is no space to
+    /// check. If the player cannot use what arrives, the same preview falls back to downloading the file whole.
+    private func startStream() {
+        guard let file, let client, let size = file.size, phase != .loading else { return }
+        let request = UUID(); generation = request
+        let stream = MediaStream(name: file.name, length: size) { range in try await client.read(file: file, range: range) }
+        let asset = AVURLAsset(url: stream.url)
+        asset.resourceLoader.setDelegate(stream, queue: stream.queue)
+        self.stream = stream
+        phase = .loading; received = 0; total = 0
+        task = Task { [weak self] in
+            let playable = (try? await asset.load(.isPlayable)) ?? false
+            guard let self, generation == request, !Task.isCancelled else { return }
+            task = nil
+            guard playable else {
+                stream.invalidate(); self.stream = nil
+                streamRefused = true; phase = .idle
+                startDownload()
+                return
+            }
+            streamAsset = asset; phase = .ready
+        }
+    }
+    private func startDownload() {
         guard let file, let kind = PreviewKind.forFile(file), let client, let store, phase != .loading else { return }
         let request = UUID(); generation = request
         let limit = authorizedLimit, local = localCopy
@@ -219,6 +260,7 @@ final class PreviewModel: ObservableObject {
         willDiscard?() // Detach the native viewer before unlinking its file.
         generation = UUID(); task?.cancel(); task = nil
         localURL = nil; text = nil; textTruncated = false
+        stream?.invalidate(); stream = nil; streamAsset = nil; streamRefused = false
         if let directory {
             do { try store?.remove(directory) } catch { saveError = L("No se pudo limpiar el temporal; se reintentará al arrancar: \(error.localizedDescription)") }
         }

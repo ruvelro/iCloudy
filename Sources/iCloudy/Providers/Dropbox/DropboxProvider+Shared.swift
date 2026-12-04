@@ -26,6 +26,9 @@ extension DropboxProvider {
                          modified: date(value["time_invited"] as? String),
                          webURL: (value["preview_url"] as? String).flatMap(URL.init(string:)), isFolder: true)
     }
+    /// A received file listed by its `id:` because it has no place in this account's Dropbox; only its shared link
+    /// downloads it. Files of the account's own tree are listed by path and carry no link.
+    static func isReceivedWithoutPath(_ file: CloudFile) -> Bool { !file.isFolder && file.id.hasPrefix("id:") && file.webURL != nil }
     static func dropboxReceivedFile(_ value: [String: Any]) -> CloudFile? {
         guard let name = value["name"] as? String, let id = value["path_lower"] as? String ?? value["id"] as? String else { return nil }
         return CloudFile(id: id, name: name, mime: mime(forName: name), size: nil,

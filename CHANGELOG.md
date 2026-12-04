@@ -31,6 +31,20 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
   candado en lugar de los archivos, el menú de la barra no enseña cuentas, y los enlaces, la línea de órdenes,
   AppleScript, Atajos, Servicios, el Dock y Spotlight se rechazan con un aviso claro hasta desbloquear. Las
   transferencias y los reflejos siguen. Es un bloqueo de la interfaz: el disco y el Llavero no se cifran de nuevo.
+### Añadido: descargas que se reanudan y vídeo que suena mientras llega
+
+- **Las descargas siguen donde se cortaron** en Google Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV y pCloud,
+  como ya hacía SFTP. Un corte de red, un 5xx o un 429 (con su `Retry-After`) se reintentan dentro de la misma
+  descarga pidiendo solo lo que falta (`Range` con `If-Range` atado a la versión de los bytes que ya hay); si el
+  servidor ignora el rango o el archivo cambió, responde con el archivo entero y se empieza de cero, nunca se cosen
+  dos versiones. En la cola, una descarga en pausa o fallida conserva su parcial y continúa desde él al reanudarla,
+  también tras cerrar y abrir la app; «Limpiar» y cancelar lo borran. El tamaño y la suma se siguen comprobando sobre
+  el archivo completo.
+- **Audio y vídeo en la vista previa sin esperar a la descarga** en esos mismos proveedores y en SFTP: el reproductor
+  pide los trozos que necesita, se leen por rangos con una pequeña lectura anticipada en memoria y no queda copia en
+  el Mac. Cerrar la vista previa o saltar a otro punto cancela las lecturas pendientes. Por encima del límite de
+  consentimiento se sigue preguntando; los demás proveedores, o un archivo que el reproductor no acepta así,
+  descargan el archivo entero como antes.
 
 ### Corregido: formas de perder archivos al sincronizar
 
