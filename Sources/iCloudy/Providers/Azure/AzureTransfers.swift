@@ -125,35 +125,47 @@ extension AzureProvider {
     // MARK: - Download
 
     /// In ranges of `downloadPiece`, each repeated on its own if the connection drops. The whole file is then held
-    /// to the blob's Content-MD5 by `CloudAPI`, when the listing carried one.
+    /// to the blob's Content-MD5 by `CloudAPI`, when the listing carried one. A queue partial carries on from its
+    /// bytes, pinned with If-Match to the ETag they came with; a blob replaced since answers 412 and starts over.
     func azureDownload(file: CloudFile, to destination: URL, maxBytes: Int64?, progress: @escaping (Int64, Int64) -> Void) async throws {
         let path = try object(file.id)
         guard !path.isFolder else { throw CloudError.message(L("Esto es una carpeta, no un archivo.")) }
         if let maxBytes, let size = file.size, size > maxBytes { throw CloudError.message(L("La vista previa supera el límite de descarga autorizado.")) }
         let total = file.size ?? 0
-        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("icloudy-azure-" + UUID().uuidString)
-        guard FileManager.default.createFile(atPath: staging.path, contents: nil) else { throw CloudError.message(L("No se pudo preparar la descarga.")) }
-        defer { try? FileManager.default.removeItem(at: staging) }
-        var written: Int64 = 0
-        var pinned: String?
-        repeat {
-            let ranged = total > downloadPiece
+        let (staging, resumed) = try await S3Provider.stage(destination, for: file, prefix: "icloudy-azure-")
+        defer { if staging != destination { try? FileManager.default.removeItem(at: staging) } }
+        var written = resumed
+        var pinned = written > 0 ? ResumableDownload.validator(of: staging) : nil
+        var first = written == 0
+        while first || written < total {
+            first = false
+            let ranged = total > downloadPiece || written > 0
             var call = AzureCall(container: path.bucket, blob: path.key)
             if ranged { call.headers["x-ms-range"] = "bytes=\(written)-\(min(written + downloadPiece, total) - 1)" }
             // Every piece must come from the same version of the blob: a change halfway would stitch two together.
             if let pinned { call.headers["If-Match"] = pinned }
             let base = written
-            let (piece, response) = try await fetch(call, maxBytes: maxBytes.map { $0 - base }) { got, _ in progress(base + got, total) }
+            let piece: URL, response: HTTPURLResponse
+            do { (piece, response) = try await fetch(call, maxBytes: maxBytes.map { $0 - base }) { got, _ in progress(base + got, total) } }
+            catch let error as ServiceError where error.status == 412 && base > 0 && base == resumed {
+                try await S3Provider.restart(staging); written = 0; pinned = nil
+                continue
+            }
             defer { try? FileManager.default.removeItem(at: piece) }
-            pinned = pinned ?? response.value(forHTTPHeaderField: "ETag")
+            if pinned == nil, let etag = response.value(forHTTPHeaderField: "ETag") {
+                pinned = etag
+                if staging == destination { ResumableDownload.setValidator(etag, of: staging) }
+            }
             let target = staging
+            if response.statusCode == 200 { try await S3Provider.restart(target) }
             let appended = try await blockingIO { try S3Provider.append(piece, to: target) }
             if response.statusCode == 200 { written = appended; break }
             guard appended > 0 else { throw CloudError.message(L("El servidor devolvió un avance no válido.")) }
             written += appended
             try Task.checkCancellation()
-        } while written < total
+        }
         progress(written, max(total, written))
+        guard staging != destination else { return }
         let ready = staging
         try await blockingIO { try FileManager.default.moveItem(at: ready, to: destination) }
     }

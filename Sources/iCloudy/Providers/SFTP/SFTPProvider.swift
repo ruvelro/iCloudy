@@ -246,6 +246,12 @@ extension SFTPProvider {
             try await sftp().download(file.id, to: destination, from: start, keepPartial: resumable, maxBytes: maxBytes) { got in Task { @MainActor in relay(got) } }
         }
     }
+    /// A stretch of the file read at its offset, for the media player. It waits behind a running transfer, because
+    /// the session has one channel.
+    func read(file: CloudFile, range: Range<Int64>) async throws -> Data {
+        guard !range.isEmpty else { return Data() }
+        return try await sftpTranslating { try await sftp().read(file.id, at: range.lowerBound, length: Int(range.count)) }
+    }
     /// A cancelled upload's hidden partial is removed; nothing but such a partial ever is.
     func abandonUploadSessions(urls: [URL], sessionIDs: [String]) async {
         guard let client = try? await sftp() else { return }

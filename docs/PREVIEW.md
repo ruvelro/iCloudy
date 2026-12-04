@@ -4,7 +4,7 @@ Este documento empezó siendo el plan de la vista previa y hoy describe lo que h
 «primera versión» o «segunda fase» es el histórico de cómo se hizo, no trabajo pendiente: todo lo que se nombra
 aquí está implementado.
 
-Además de PDF, imágenes y texto, se previsualizan Google Docs, Sheets, Slides y Drawings exportados a un PDF temporal mediante `files.export` (sin confirmación de tamaño porque Google limita la exportación a 10 MB), audio y vídeo descargados completos y reproducidos con AVKit (sin streaming), y documentos de Office e iWork mediante Quick Look tras comprobar su cabecera (contenedor ZIP para los formatos modernos, OLE para los antiguos, `{\rtf` para RTF). Los formatos de audio y vídeo dependen de los codecs de macOS; un archivo no reproducible se rechaza antes de abrir el reproductor.
+Además de PDF, imágenes y texto, se previsualizan Google Docs, Sheets, Slides y Drawings exportados a un PDF temporal mediante `files.export` (sin confirmación de tamaño porque Google limita la exportación a 10 MB), audio y vídeo reproducidos con AVKit (por partes mientras llegan donde el proveedor lo permite, descargados completos en los demás; ver «Audio y vídeo por partes»), y documentos de Office e iWork mediante Quick Look tras comprobar su cabecera (contenedor ZIP para los formatos modernos, OLE para los antiguos, `{\rtf` para RTF). Los formatos de audio y vídeo dependen de los codecs de macOS; un archivo no reproducible se rechaza antes de abrir el reproductor.
 
 ## Primera versión
 
@@ -17,7 +17,31 @@ Objetivo: consultar un archivo sin elegir dónde guardarlo y sin dejar una copia
 - PDF e imágenes mediante Quick Look en una ventana de iCloudy; texto/código en un visor nativo de texto plano sin ejecución ni enlaces automáticos. Sin edición ni subida automática. Botón «Guardar copia…» para conservarlo expresamente, sin sobrescribir archivos existentes.
 - Los textos grandes muestran únicamente el primer MB para mantener el visor ligero. «Guardar copia…» conserva el contenido completo descargado.
 - Google Docs/Sheets/Slides: «Abrir en navegador» y exportación explícita siguen ahí, y desde la segunda fase se exportan además a un PDF temporal, respetando los límites de Google.
-- Audio, vídeo y documentos de Office llegaron en la segunda fase, ya hecha, tras validar formatos, codecs y tamaño. Lo que sigue sin haber es reproducción en streaming: Quick Look y AVKit trabajan con un archivo local.
+- Audio, vídeo y documentos de Office llegaron en la segunda fase, ya hecha, tras validar formatos, codecs y tamaño. Quick Look trabaja con un archivo local; el audio y el vídeo, además, se reproducen por partes donde el proveedor lo permite (sección siguiente).
+
+## Audio y vídeo por partes
+
+En Google Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV, pCloud y SFTP (la capacidad `streamsMedia` de cada
+proveedor), un archivo de audio o vídeo cuyo tamaño se conoce no se descarga antes de reproducirlo:
+
+- El reproductor recibe un `AVURLAsset` con un esquema propio (`icloudy-stream:`). `MediaStream`
+  (`Preview/MediaStream.swift`), su `AVAssetResourceLoaderDelegate`, responde a la pregunta de contenido con el tipo
+  (el UTType de la extensión), la longitud y que admite rangos, y a cada petición de datos con los bytes que pide,
+  leídos con `CloudAPI.read(file:range:)`: una petición `Range` en los proveedores HTTP (Azure firma `x-ms-range`) y
+  una lectura en su desplazamiento en SFTP, que espera detrás de una transferencia en curso porque la sesión tiene un
+  solo canal.
+- Las lecturas van por bloques de 1 MiB en `StreamCache`, que guarda los 24 más recientes en memoria y lee por
+  adelantado los dos siguientes al que se pide. Nada se escribe en disco, así que no hay temporal que limpiar ni
+  espacio libre que comprobar.
+- Cuando el reproductor abandona una petición (un salto a otro punto) se cancela la lectura que esperaba, si nadie
+  más la espera; al cerrar la vista previa, o al cambiar de archivo, se cancelan todas.
+- El consentimiento no cambia: por encima del límite o con tamaño desconocido se pregunta igual, con un texto que
+  dice que se reproducirá por partes, porque verlo entero mueve tantos bytes como descargarlo. Sin tamaño no hay
+  streaming (el reproductor necesita la longitud) y se descarga como antes.
+- Si el reproductor no acepta el archivo así, la misma vista previa lo descarga completo y lo vuelve a intentar con
+  la copia temporal. Una copia sin conexión, cuando existe, se usa siempre en lugar de la red.
+- Sin copia local no hay «Guardar copia…», compartir ni «Abrir con» en la barra; en su lugar, «Descargar…» encola una
+  descarga normal, verificada. Lo reproducido no pasa por la verificación de suma, que necesita el archivo entero.
 
 ## Descarga, tamaño y limpieza
 

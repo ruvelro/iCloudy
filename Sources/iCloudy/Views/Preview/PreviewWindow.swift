@@ -121,14 +121,18 @@ private struct NativePreview: NSViewRepresentable {
     }
 }
 
-/// Local playback only: the file is complete on disk before the player sees it.
+/// The system player, over a complete local copy or over the asset `MediaStream` answers by ranges.
 private struct MediaPreview: View {
-    let url: URL
+    var url: URL?
+    var asset: AVURLAsset?
     @State private var player: AVPlayer?
     var body: some View {
         VideoPlayer(player: player)
-            .onAppear { player = AVPlayer(url: url) }
-            .onDisappear { player?.pause(); player = nil }
+            .onAppear {
+                if let asset { player = AVPlayer(playerItem: AVPlayerItem(asset: asset)) }
+                else if let url { player = AVPlayer(url: url) }
+            }
+            .onDisappear { player?.pause(); player?.replaceCurrentItem(with: nil); player = nil }
     }
 }
 
@@ -164,10 +168,14 @@ private struct PreviewContent: View {
                     Text(model.account?.email ?? "").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.phase == .ready, let file = model.file, let account = model.account {
+                if model.phase == .ready, model.localURL != nil, let file = model.file, let account = model.account {
                     PreviewTools(model: model, owner: owner, file: file, account: account)
                 }
-                if model.phase == .ready { Button("Guardar copia…") { Task { await owner.saveCopy() } } }
+                if model.phase == .ready, model.localURL != nil { Button("Guardar copia…") { Task { await owner.saveCopy() } } }
+                // Streaming keeps no copy to save: a download goes through the queue, verified, like any other.
+                if model.phase == .ready, model.streamAsset != nil, let file = model.file, let account = model.account {
+                    Button("Descargar…") { owner.download?(file, account) }
+                }
                 Button(model.phase == .loading ? "Cancelar" : "Cerrar") { owner.close() }.keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
@@ -178,7 +186,8 @@ private struct PreviewContent: View {
                     VStack(spacing: 18) {
                         Image(systemName: "arrow.down.doc").font(.largeTitle)
                         Text(model.confirmationText).multilineTextAlignment(.center)
-                        Button("Descargar temporalmente") { model.start() }.buttonStyle(.borderedProminent)
+                        if model.streams { Button("Reproducir") { model.start() }.buttonStyle(.borderedProminent) }
+                        else { Button("Descargar temporalmente") { model.start() }.buttonStyle(.borderedProminent) }
                     }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .loading:
                     VStack(spacing: 16) {
@@ -195,6 +204,8 @@ private struct PreviewContent: View {
                             if text.isEmpty { Text("Archivo de texto vacío").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
                             else { PlainTextPreview(text: text) }
                         }
+                    } else if let asset = model.streamAsset {
+                        MediaPreview(asset: asset).id(ObjectIdentifier(asset))
                     } else if let url = model.localURL, case .media = model.kind {
                         MediaPreview(url: url).id(url)
                     } else if let url = model.localURL, case .image = model.kind, let image = NSImage(contentsOf: url) {
@@ -208,7 +219,10 @@ private struct PreviewContent: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            Text("Solo lectura · Copia temporal que se elimina al cerrar").font(.caption).foregroundStyle(.secondary).padding(10)
+            Group {
+                if model.streamAsset != nil { Text("Solo lectura · Se reproduce por partes, sin copia en el Mac") }
+                else { Text("Solo lectura · Copia temporal que se elimina al cerrar") }
+            }.font(.caption).foregroundStyle(.secondary).padding(10)
         }
         .alert("Vista previa", isPresented: Binding(get: { model.saveError != nil }, set: { if !$0 { model.saveError = nil } })) {
             Button("Aceptar") { model.saveError = nil }

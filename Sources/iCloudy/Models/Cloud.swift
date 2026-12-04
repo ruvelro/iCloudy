@@ -112,8 +112,13 @@ struct CloudCapabilities {
     /// server confirmed. Nextcloud's chunking v2 is the WebDAV case, set per account; SFTP writes at an offset.
     var chunkedUploads = false
     /// An interrupted download carries on from the bytes already on this Mac instead of starting over. SFTP reads at
-    /// any offset; `ResumableDownload` keeps the partial between attempts and checks it belongs to the same version.
+    /// any offset; the HTTP providers ask for `Range` with `If-Range` (`CloudSession.downloadResuming`), S3 and Azure
+    /// carry on their own ranged pieces. `ResumableDownload` keeps the partial between attempts of a queue job and
+    /// checks it belongs to the same version.
     var resumesDownloads = false
+    /// Audio and video in the preview play while they arrive, read by ranges (`CloudAPI.read(file:range:)`), instead
+    /// of being downloaded whole first.
+    var streamsMedia = false
     /// Items may be in the cloud only, with their bytes fetched on demand: iCloud Drive's dataless files. Listings
     /// carry each file's state, reading one waits for its download, and an item can be downloaded or evicted.
     var ubiquitousItems = false
@@ -148,27 +153,31 @@ struct CloudCapabilities {
         case .google:
             // Drive has no server-side copy of a folder; its files have to be copied one by one.
             return CloudCapabilities(trashListing: true, permanentDelete: true, emptyTrash: true, memberSharing: true,
-                                     copiesFolders: false, versions: true, deletesVersions: true, thumbnails: true, undoesTrash: true)
+                                     copiesFolders: false, versions: true, deletesVersions: true, thumbnails: true, undoesTrash: true,
+                                     resumesDownloads: true, streamsMedia: true)
         case .microsoft:
             // Graph deletes for good with `permanentDelete`, but exposes no listing of the recycle bin to third parties:
             // the bin iCloudy shows is what it deleted itself, restored by id. Nothing empties it from here.
             // Its versions can be listed, read and restored, but not deleted one by one.
-            return CloudCapabilities(trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true, asyncCopy: true)
+            return CloudCapabilities(trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true, asyncCopy: true,
+                                     resumesDownloads: true, streamsMedia: true)
         case .dropbox:
             // No "recent" or "shared with me" listing in this version; both need APIs beyond plain file browsing.
             // Deleted entries are listed alongside the live ones and files come back through their revisions.
             // Purging exists only on Business accounts; the provider explains the refusal on the others.
             // Revisions are listed, downloaded and restored by `rev`; there is no call to delete a single one.
-            return CloudCapabilities(recents: false, sharedWithMe: false, trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true)
+            return CloudCapabilities(recents: false, sharedWithMe: false, trashListing: true, permanentDelete: true, memberSharing: true, versions: true, thumbnails: true,
+                                     resumesDownloads: true, streamsMedia: true)
         case .box:
             // Box has no single "empty trash" call; iCloudy walks the trash and purges item by item.
             // Earlier versions can be promoted back to current and deleted; on free accounts Box keeps none.
             return CloudCapabilities(recents: false, sharedWithMe: false, trashListing: true, permanentDelete: true, emptyTrash: true, memberSharing: true,
-                                     versions: true, deletesVersions: true, thumbnails: true, undoesTrash: true)
+                                     versions: true, deletesVersions: true, thumbnails: true, undoesTrash: true, resumesDownloads: true, streamsMedia: true)
         case .webdav:
             // Plain WebDAV has no sharing links and no recycle bin. It has no search either; iCloudy walks the tree.
+            // GET answers ranges on every server met so far; one that ignores them answers 200, which starts over.
             return CloudCapabilities(recents: false, sharedWithMe: false,
-                                     publicLinks: false, reversibleTrash: false, signIn: .password)
+                                     publicLinks: false, reversibleTrash: false, resumesDownloads: true, streamsMedia: true, signIn: .password)
         case .ftp:
             // FTP has no copy, no quota report and no checksum either; deleting is final. Search walks the tree.
             return CloudCapabilities(recents: false, sharedWithMe: false,
@@ -180,7 +189,7 @@ struct CloudCapabilities {
             // Uploads and downloads resume by offset: a hidden partial on the server, and one on this Mac.
             return CloudCapabilities(recents: false, sharedWithMe: false,
                                      publicLinks: false, copy: false, reversibleTrash: false, chunkedUploads: true, resumesDownloads: true,
-                                     sessionLimit: 1, signIn: .password)
+                                     streamsMedia: true, sessionLimit: 1, signIn: .password)
         case .volume:
             // The file system gives search, free space and a real Trash; only sharing links are missing.
             // The user's Trash is the Finder's, and under the sandbox iCloudy cannot read it back; it can only skip
@@ -210,13 +219,15 @@ struct CloudCapabilities {
             // Files list no content hash, but `checksumfile` answers one per file for uploads and downloads.
             // Revisions are listed, read and reverted to; pCloud has no call that deletes a single one.
             return CloudCapabilities(recents: false, sharedWithMe: false,
-                                     trashListing: true, permanentDelete: true, emptyTrash: true, versions: true, thumbnails: true, undoesTrash: true)
+                                     trashListing: true, permanentDelete: true, emptyTrash: true, versions: true, thumbnails: true, undoesTrash: true,
+                                     resumesDownloads: true, streamsMedia: true)
         case .s3:
             // S3 has no bin, no quota and no activity feeds. Search is by key prefix only. Uploads are checked against
             // the ETag, and a link is a presigned URL: temporary by nature, and only for an object, not a prefix.
             // Versions exist on buckets with versioning on; the sheet explains how to switch it on otherwise.
             return CloudCapabilities(recents: false, sharedWithMe: false, quota: false,
-                                     reversibleTrash: false, linksFolders: false, versions: true, deletesVersions: true, temporaryLinks: true, signIn: .password)
+                                     reversibleTrash: false, linksFolders: false, versions: true, deletesVersions: true, temporaryLinks: true,
+                                     resumesDownloads: true, streamsMedia: true, signIn: .password)
         case .azure:
             // Containers are the roots and folders are prefixes, as in S3. No bin iCloudy can list (soft delete is an
             // account setting it cannot read back), no quota, prefix search only. Links are SAS URLs signed with the
@@ -224,7 +235,7 @@ struct CloudCapabilities {
             // The API is documented, so it is not `isExperimental`; the form says it has not met a real account yet.
             return CloudCapabilities(recents: false, sharedWithMe: false, quota: false,
                                      reversibleTrash: false, linksFolders: false, temporaryLinks: true, chunkedUploads: true,
-                                     signIn: .password)
+                                     resumesDownloads: true, streamsMedia: true, signIn: .password)
         }
     }
 }

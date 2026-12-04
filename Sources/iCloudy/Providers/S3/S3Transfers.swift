@@ -263,6 +263,8 @@ extension S3Provider {
 
     /// GET with Range: large objects come down in pieces, pinned to the first piece's ETag with If-Match so that an
     /// object replaced halfway cannot produce a file made of two versions. A dropped connection repeats only its piece.
+    /// Into a queue partial (`ResumableDownload`) the pieces go straight on the end of the bytes an earlier attempt
+    /// left, pinned to the ETag those bytes came with: an object replaced since answers 412, and starts over.
     func s3Download(file: CloudFile, to destination: URL, maxBytes: Int64?, progress: @escaping (Int64, Int64) -> Void) async throws {
         let path = try object(file.id)
         guard !path.isFolder else { throw CloudError.message(L("Esto es una carpeta, no un archivo.")) }
@@ -270,33 +272,65 @@ extension S3Provider {
             throw CloudError.message(L("La vista previa supera el límite de descarga autorizado."))
         }
         let total = file.size ?? 0
-        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("icloudy-s3-" + UUID().uuidString)
-        guard FileManager.default.createFile(atPath: staging.path, contents: nil) else {
-            throw CloudError.message(L("No se pudo preparar la descarga."))
-        }
-        defer { try? FileManager.default.removeItem(at: staging) }
-        var written: Int64 = 0
-        var pinned: String?
-        repeat {
-            let range: ClosedRange<Int64>? = total > downloadPiece ? written...(min(written + downloadPiece, total) - 1) : nil
+        let (staging, resumed) = try await Self.stage(destination, for: file, prefix: "icloudy-s3-")
+        defer { if staging != destination { try? FileManager.default.removeItem(at: staging) } }
+        var written = resumed
+        var pinned = written > 0 ? S3XML.etag(ResumableDownload.validator(of: staging)) : nil
+        var first = written == 0
+        while first || written < total {
+            first = false
+            let range: ClosedRange<Int64>? = total > downloadPiece || written > 0 ? written...(min(written + downloadPiece, total) - 1) : nil
             let base = written
-            let (piece, response) = try await fetch(path, range: range, ifMatch: pinned, maxBytes: maxBytes.map { $0 - base }) { got, _ in
-                progress(base + got, total)
+            let piece: URL, response: HTTPURLResponse
+            do {
+                (piece, response) = try await fetch(path, range: range, ifMatch: pinned, maxBytes: maxBytes.map { $0 - base }) { got, _ in
+                    progress(base + got, total)
+                }
+            } catch let error as ServiceError where error.status == 412 && base > 0 && base == resumed {
+                // The object changed since the partial was written: what is kept belongs to another version.
+                try await Self.restart(staging); written = 0; pinned = nil
+                continue
             }
             defer { try? FileManager.default.removeItem(at: piece) }
             if Self.encrypted(response) { opaqueChecksums.insert(file.id) } else { opaqueChecksums.remove(file.id) }
-            pinned = pinned ?? S3XML.etag(response.value(forHTTPHeaderField: "ETag"))
+            if pinned == nil, let etag = S3XML.etag(response.value(forHTTPHeaderField: "ETag")) {
+                pinned = etag
+                if staging == destination { ResumableDownload.setValidator(etag, of: staging) }
+            }
             let target = staging
-            let appended = try await blockingIO { try Self.append(piece, to: target) }
             // A server that ignores Range answers 200 with the whole object, which is then all there is to it.
+            if response.statusCode == 200 { try await Self.restart(target) }
+            let appended = try await blockingIO { try Self.append(piece, to: target) }
             if response.statusCode == 200 { written = appended; break }
             guard appended > 0 else { throw CloudError.message(L("El servidor devolvió un avance no válido.")) }
             written += appended
             try Task.checkCancellation()
-        } while written < total
+        }
         progress(written, max(total, written))
+        guard staging != destination else { return }
         let ready = staging
         try await blockingIO { try FileManager.default.moveItem(at: ready, to: destination) }
+    }
+
+    /// Where a ranged download of `file` writes, and from which offset: a queue partial is written in place and
+    /// carries on from what it holds of the same version; anything else goes through a private staging file.
+    nonisolated static func stage(_ destination: URL, for file: CloudFile, prefix: String) async throws -> (URL, Int64) {
+        if ResumableDownload.isPartial(destination) {
+            return (destination, try await blockingIO { try ResumableDownload.prepare(destination, for: file) })
+        }
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString)
+        guard FileManager.default.createFile(atPath: staging.path, contents: nil) else {
+            throw CloudError.message(L("No se pudo preparar la descarga."))
+        }
+        return (staging, 0)
+    }
+    /// Empties a staging file, for a download that has to start from its first byte again.
+    nonisolated static func restart(_ url: URL) async throws {
+        try await blockingIO {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+        }
     }
 
     nonisolated static func append(_ piece: URL, to target: URL) throws -> Int64 {
