@@ -74,6 +74,9 @@ private struct BrowserTabChip: View {
         .help(title)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
+        // The close button is hidden until the pointer is over the tab, so VoiceOver gets both as actions of the tab.
+        .accessibilityAction { model.activateTab(tab.id) }
+        .accessibilityAction(named: Text("Cerrar pestaña")) { model.closeTab(tab.id) }
     }
 }
 

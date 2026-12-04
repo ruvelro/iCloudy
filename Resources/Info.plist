@@ -14,6 +14,13 @@
     <key>CFBundleVersion</key><string>0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleDevelopmentRegion</key><string>es</string>
+    <!-- The languages the app speaks: Spanish in the code, English in Resources/en.lproj. Without the list macOS
+         offers no per-app language choice in System Settings and may pick neither for an unlisted system language. -->
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>es</string>
+        <string>en</string>
+    </array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 ruvelro. Todas tus nubes, en una sola ventana del Mac.</string>

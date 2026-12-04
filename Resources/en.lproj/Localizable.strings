@@ -2405,3 +2405,12 @@
 "en marcha" = "running";
 "No se puede leer la carpeta %@." = "The folder %@ cannot be read.";
 "No se puede leer «%@»: %@. No se ha sincronizado nada, para no tomar lo que no se ve por borrado." = "“%@” cannot be read: %@. Nothing was synced, so that what cannot be seen is not taken for deleted.";
+"Quitar el acceso a %@" = "Remove access for %@";
+"¿Quitar el acceso a %@?" = "Remove access for %@?";
+"El proveedor lo revoca al momento. Para devolverlo hay que volver a compartir." = "The provider revokes it at once. To give it back you have to share again.";
+"Reintento" = "Retry";
+"Resumen" = "Summary";
+"Aviso" = "Notice";
+"Traza" = "Trace";
+"Fallará" = "Will fail";
+"Se convertirá o se dejará fuera" = "Will be converted or left out";
