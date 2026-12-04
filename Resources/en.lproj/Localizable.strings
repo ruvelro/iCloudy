@@ -2494,3 +2494,8 @@
 "Reproducir" = "Play";
 "Se pidió un fragmento fuera del archivo." = "A piece outside the file was requested.";
 "Solo lectura · Se reproduce por partes, sin copia en el Mac" = "Read only · Plays in pieces, with no copy on this Mac";
+"%@ no informa de los cambios de sus carpetas." = "%@ does not report changes to its folders.";
+"Google Drive no devolvió el punto de partida de sus cambios." = "Google Drive did not return a starting point for its changes.";
+"OneDrive no devolvió el punto de partida de sus cambios." = "OneDrive did not return a starting point for its changes.";
+"Dropbox no devolvió el punto de partida de sus cambios." = "Dropbox did not return a starting point for its changes.";
+"Box no devolvió el punto de partida de sus cambios." = "Box did not return a starting point for its changes.";

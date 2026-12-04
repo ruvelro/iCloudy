@@ -16,6 +16,15 @@ final class DemoStore {
     /// Lists every file with a SHA-256 of its bytes, like a provider that publishes checksums. Off by default: the
     /// demo has always listed none, and the checks that depend on one are tested with it on.
     var listsChecksums = false
+    /// Offers a change feed the way Drive does: every entry changed since a cursor, as it is now. Off by default, so
+    /// the demo walks like most providers; the mirror tests turn it on. The journal lives for the run only.
+    var reportsChanges = false
+    /// Answers the next request for changes with a reset, as Graph's 410 or Dropbox's `reset` would.
+    var resetChangesNext = false
+    /// Folder listings served, so a test can tell a feed from a walk.
+    private(set) var listings = 0
+    private var revision = 0
+    private var changedAt: [String: Int] = [:]
     private var entries: [String: Entry]
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
 
@@ -37,6 +46,7 @@ final class DemoStore {
     }
     func list(_ parent: String) throws -> [CloudFile] {
         try check()
+        listings += 1
         switch parent {
         case Collection.recent.rootID:
             return entries.values.filter { !isTrashed($0.file.id) }.map(\.file).filter { !$0.isFolder }.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
@@ -94,6 +104,7 @@ final class DemoStore {
         let id = UUID().uuidString
         if !folder { try content.write(to: directory.appendingPathComponent(id)) }
         entries[id] = Entry(file: CloudFile(id: id, name: name, mime: folder ? "application/vnd.google-apps.folder" : "application/octet-stream", size: folder ? nil : Int64(content.count), modified: Date(), webURL: nil, isFolder: folder), parent: parent)
+        touch(id)
         try persist()
         return id
     }
@@ -101,12 +112,14 @@ final class DemoStore {
         try check()
         guard let entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         entries[id] = Entry(file: CloudFile(id: id, name: name, mime: entry.file.mime, size: entry.file.size, modified: Date(), webURL: nil, isFolder: entry.file.isFolder), parent: entry.parent)
+        touch(id)
         try persist()
     }
     func move(_ id: String, to parent: String) throws {
         try check()
         guard var entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         entry.parent = parent; entries[id] = entry
+        touch(id)
         try persist()
     }
     @discardableResult func copy(_ id: String, to parent: String) throws -> String {
@@ -115,6 +128,7 @@ final class DemoStore {
         let copyID = UUID().uuidString
         if !entry.file.isFolder { try FileManager.default.copyItem(at: directory.appendingPathComponent(id), to: directory.appendingPathComponent(copyID)) }
         entries[copyID] = Entry(file: CloudFile(id: copyID, name: entry.file.name, mime: entry.file.mime, size: entry.file.size, modified: Date(), webURL: nil, isFolder: entry.file.isFolder), parent: parent)
+        touch(copyID)
         for child in entries.values.filter({ $0.parent == id }) { try copy(child.file.id, to: copyID) }
         try persist()
         return copyID
@@ -125,6 +139,7 @@ final class DemoStore {
         guard var entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         guard entry.trashedFrom == nil else { throw CloudError.message(L("Ese elemento ya está en la papelera.")) }
         entry.trashedFrom = entry.parent; entries[id] = entry
+        touch(id)
         try persist()
     }
     /// Puts a binned entry back where it was, or at the root when that folder is gone too.
@@ -134,6 +149,7 @@ final class DemoStore {
         guard let origin = entry.trashedFrom else { throw CloudError.message(L("Ese elemento no está en la papelera.")) }
         let parentAlive = origin == "root" || (entries[origin].map { !isTrashed($0.file.id) } ?? false)
         entry.parent = parentAlive ? origin : "root"; entry.trashedFrom = nil; entries[id] = entry
+        touch(id)
         try persist()
     }
     /// Removes the entry and its descendants for good, from the bin or straight from the tree.
@@ -143,7 +159,7 @@ final class DemoStore {
         var pending = [id]
         while let current = pending.popLast() {
             pending += entries.values.filter { $0.parent == current }.map(\.file.id)
-            entries[current] = nil
+            entries[current] = nil; touch(current)
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(current))
         }
         try persist()
@@ -175,6 +191,29 @@ final class DemoStore {
         return URL(string: "https://demo.icloudy.invalid/share/\(id)")!
     }
     private func persist() throws { try LocalStore.save(StoreEnvelope(entries), to: indexURL) }
+
+    // MARK: Change feed
+
+    private func touch(_ id: String) { revision += 1; changedAt[id] = revision }
+    func changeCursor() throws -> String {
+        try check()
+        return String(revision)
+    }
+    /// Every entry changed since `cursor`, in the order of its last change: as it is now, or removed when it is gone
+    /// or in the bin. A folder binned with its contents is reported alone, as Drive reports the item that was binned.
+    func changes(since cursor: String) throws -> ChangePage {
+        try check()
+        guard let since = Int(cursor), since <= revision, !resetChangesNext else {
+            resetChangesNext = false
+            return ChangePage(cursor: String(revision), reset: true)
+        }
+        let changed = changedAt.filter { $0.value > since }.sorted { $0.value < $1.value }.map(\.key)
+        let changes = changed.map { id -> RemoteChange in
+            guard let entry = entries[id], !isTrashed(id) else { return .removed(id) }
+            return .upserted(described(entry.file), parents: [entry.parent])
+        }
+        return ChangePage(changes: changes, cursor: String(revision))
+    }
 
     /// The demo's upload session: a `.part` file in its folder, named by the checkpoint and appended to on resume.
     /// The generic upload path has already resolved the checkpoint against the source and saved it.
@@ -213,6 +252,7 @@ final class DemoStore {
             _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
         } else { try FileManager.default.moveItem(at: temporary, to: target) }
         entries[id] = Entry(file: CloudFile(id: id, name: name, mime: "application/octet-stream", size: total, modified: Date(), webURL: nil, isFolder: false), parent: parent)
+        touch(id)
         try persist()
         cursor.complete = true; cursor.remoteID = id; try save(cursor); progress(total, total)
         return id

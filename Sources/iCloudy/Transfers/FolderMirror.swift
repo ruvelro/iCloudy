@@ -291,6 +291,11 @@ final class MirrorManager {
     private var matchers: [UUID: SyncExclusionMatcher] = [:]
     /// How many changed paths a paused mirror remembers; past this the sidebar just says "more than".
     static let pausedChangesLimit = 1000
+    /// The remote trees mirrors keep for the change feeds, by mirror and side, read from `feeds/` on first use.
+    @ObservationIgnored var remoteTrees: [UUID: [String: RemoteTreeState]] = [:]
+    @ObservationIgnored var loadedTrees: Set<UUID> = []
+    /// The longest a mirror follows a change feed without walking the whole remote tree again.
+    var fullWalkInterval = RemoteFeed.fullWalkInterval
 
     init(storeURL: URL = LocalStore.directory.appendingPathComponent("mirrors.json")) {
         self.storeURL = storeURL
@@ -433,12 +438,14 @@ final class MirrorManager {
         mirrors.removeAll { $0.id == id }
         if let transfer { queue?.cancel(transfer) }
         deleteFile(id)
+        forgetRemoteTrees(id)
         persist([])
     }
     func remap(_ change: RemoteIdentityChange, accountID: String) throws {
         for i in mirrors.indices where mirrors[i].accountID == accountID {
             mirrors[i].remoteFolderID = change.id(mirrors[i].remoteFolderID)
             mirrors[i].remoteEntries = mirrors[i].remoteEntries.mapValues(change.file)
+            forgetRemoteTrees(mirrors[i].id)
         }
         persist(mirrors.filter { $0.accountID == accountID }.map(\.id))
     }
@@ -504,6 +511,8 @@ final class MirrorManager {
         guard mirrors[index].exclusions != rules else { return }
         mirrors[index].exclusions = rules
         matchers[id] = nil
+        // The kept remote tree was cut by the old rules: the next run walks with the new ones.
+        forgetRemoteTrees(id)
         persist(id)
         scheduleSync(id, immediate: true)
     }
@@ -595,7 +604,7 @@ final class MirrorManager {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: interval)
                     guard !Task.isCancelled else { return }
-                    await MainActor.run { self?.scheduleSync(id, immediate: true) }
+                    await self?.pollRemote(id)
                 }
             }
         }
@@ -682,9 +691,15 @@ final class MirrorManager {
         defer { running.remove(id) }
         let mirror = mirrors[index]
         let url = resolvedURL(mirror)
+        let kept = await remoteTree(id, side: Self.remoteSide)
+        var started: TwoWaySyncEngine?
+        // However the run ends, the remote tree it got is kept: it describes the cloud at its cursor, not the run.
+        defer { if let started { keepRemoteTree(started.remoteState, side: Self.remoteSide, for: id) } }
         do {
             guard FileManager.default.fileExists(atPath: url.path) else { throw CloudError.message(L("La carpeta local ya no existe en \(url.path).")) }
             let engine = try makeEngine(mirror, account: account, url: url)
+            engine.remoteState = kept; engine.fullWalkInterval = fullWalkInterval
+            started = engine
             engine.shouldStop = { [weak self] in self?.shouldStopRun(id) ?? true }
             engine.allowMassDeletion = massDeletionAllowed.remove(id) != nil
             // Every step updates the baseline in memory; the disk gets it every `flushDelay` and when the run ends.

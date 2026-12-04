@@ -45,6 +45,12 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
   el Mac. Cerrar la vista previa o saltar a otro punto cancela las lecturas pendientes. Por encima del límite de
   consentimiento se sigue preguntando; los demás proveedores, o un archivo que el reproductor no acepta así,
   descargan el archivo entero como antes.
+- **Los reflejos siguen los cambios de la nube en vez de recorrerla entera.** Con Google Drive, OneDrive, Dropbox y
+  Box, los reflejos de descarga, en ambos sentidos y entre dos nubes guardan el árbol remoto y, en cada pasada y en la
+  consulta de cada cinco minutos, piden solo lo que cambió desde la anterior. Si nada cambió dentro del reflejo, la
+  consulta no planifica ni lista nada. Ante cualquier duda (el proveedor pide empezar de nuevo, un cambio que no se
+  puede situar, más de 24 horas sin un recorrido completo) se recorre como siempre, y un plan que borraría algo se
+  rehace con un recorrido completo antes de tocar nada. Detalles en [DETALLES.md](docs/DETALLES.md).
 
 ### Corregido: formas de perder archivos al sincronizar
 

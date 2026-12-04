@@ -71,6 +71,13 @@ protocol CloudProvider: CloudSession {
     func thumbnail(of file: CloudFile, side: Int) async throws -> Data?
     func uploadFile(local: URL, parent: String, name: String, replacing: String?, cursor: inout UploadCheckpoint, save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt
     func resumeCommittedUpload(local: URL, parent: String, name: String, replacing: String?, checkpoint: UploadCheckpoint?, save: (UploadCheckpoint) throws -> Void, progress: @escaping (Int64, Int64) -> Void) async throws -> UploadReceipt?
+    /// Which items the provider's change feed reports, or nil when it has none and mirrors walk the whole tree on
+    /// every run. `CloudProvider+Changes.swift`.
+    var changeFeedScope: ChangeFeedScope? { get }
+    /// A cursor for "now", for `changes(since:root:)` to start from. `root` is the folder a mirror follows.
+    func changeCursor(root: String) async throws -> String
+    /// Everything that changed since `cursor`, every page of it.
+    func changes(since cursor: String, root: String) async throws -> ChangePage
 }
 
 extension CloudProvider {
