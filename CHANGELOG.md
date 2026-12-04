@@ -3,6 +3,27 @@
 Las versiones siguen [SemVer](https://semver.org/lang/es/). Mientras el número mayor sea `0`, la app se considera
 en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y así se dirá aquí.
 
+## Sin publicar
+
+### Corregido: formas de perder archivos al sincronizar
+
+Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:
+
+- **Una carpeta que no se puede leer ya no cuenta como borrada.** Una subcarpeta sin permisos o un volumen de red que
+  se corta a mitad del escaneo dejaban fuera lo que tenían dentro, y la sincronización llevaba ese «borrado» a la
+  nube. Ahora cualquier error de lectura para la pasada entera sin tocar nada.
+- **Nombres que solo cambian en mayúsculas** (`Foo.txt` y `foo.txt` en SFTP, S3 o WebDAV, o `Fotos` aquí y `fotos`
+  allí) se dejan como están en los dos lados y el informe lo dice. Antes una copia pisaba a la otra en el disco del Mac
+  y la pasada siguiente borraba en la nube la que ya no veía.
+- **Lo que guardas durante una sincronización larga no se sobrescribe.** Justo antes de cambiar el archivo por el
+  bajado, se comprueba que sigue siendo el del escaneo; si no, se deja y la pasada siguiente lo trata como conflicto.
+- **«Dejar de reflejar» para la sincronización en curso**, también entre dos nubes, en vez de dejarla subiendo y
+  borrando hasta el final.
+- **La limpieza de la cola ya no borra la carpeta temporal de un par de nubes** que está copiando; la del par se va
+  con el par.
+- **Una verificación programada que falla espera una hora** (o su periodo, si es más corto) en vez de repetirse cada
+  segundo, y el motivo queda a la vista en el reflejo.
+
 ## 0.9.0 — 6 de noviembre de 2026
 
 La versión que sale de la revisión del 5 de noviembre (`docs/REVISION-2026-11-05.md`): los fallos que encontró,

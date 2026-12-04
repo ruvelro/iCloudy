@@ -2403,3 +2403,5 @@
 "Pone en la cola una pasada de un trabajo guardado, con su informe y su entrada en el historial." = "Queues one run of a saved job, with its report and its entry in the history.";
 "«%@» está en la cola." = "“%@” is in the queue.";
 "en marcha" = "running";
+"No se puede leer la carpeta %@." = "The folder %@ cannot be read.";
+"No se puede leer «%@»: %@. No se ha sincronizado nada, para no tomar lo que no se ve por borrado." = "“%@” cannot be read: %@. Nothing was synced, so that what cannot be seen is not taken for deleted.";

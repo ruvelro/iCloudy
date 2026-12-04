@@ -121,8 +121,19 @@ enum MirrorPlanner {
     nonisolated static func scan(_ root: URL, exclusions: SyncExclusionMatcher, now: Date = Date()) throws -> LocalScan {
         var result = LocalScan()
         let base = root.standardizedFileURL.path
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey], options: []) else { return result }
+        // A folder the enumerator cannot read is skipped by default, and a skipped folder looks exactly like a deleted
+        // one: a sync would carry that "deletion" to the other side. Any read error fails the whole scan instead. Only
+        // what the rules exclude is never read, so an unreadable excluded folder such as .Trashes is no failure.
+        var unreadable: (url: URL, error: Error)?
+        let errorHandler: (URL, Error) -> Bool = { url, error in
+            if unreadable == nil { unreadable = (url, error) }
+            return false
+        }
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey], options: [], errorHandler: errorHandler) else {
+            throw CloudError.message(L("No se puede leer la carpeta \(root.path)."))
+        }
         for case let url as URL in enumerator {
+            if unreadable != nil { break }
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
             if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
             guard values.isRegularFile == true || values.isDirectory == true else { continue }
@@ -141,6 +152,9 @@ enum MirrorPlanner {
             } else {
                 result.stamps[relative] = stamp
             }
+        }
+        if let unreadable {
+            throw CloudError.message(L("No se puede leer «\(unreadable.url.path)»: \(unreadable.error.localizedDescription). No se ha sincronizado nada, para no tomar lo que no se ve por borrado."))
         }
         return result
     }
@@ -247,6 +261,11 @@ final class MirrorManager {
     /// The schedule's timer, the verification passes under way and the wait for the queue's hold to lift.
     @ObservationIgnored var scheduleTimer: Task<Void, Never>?
     @ObservationIgnored var verifying: Set<UUID> = []
+    /// Verification passes that failed, and when: a schedule waits before trying again rather than retrying at once.
+    @ObservationIgnored var verificationFailures: [UUID: Date] = [:]
+    /// Every sync task of a mirror that has started and not ended, so removing the mirror can cancel the run itself
+    /// and not just the next one. Keyed by a token of each task, since a new event schedules another meanwhile.
+    @ObservationIgnored private var inFlight: [UUID: [UUID: Task<Void, Never>]] = [:]
     @ObservationIgnored var holdSubscription: AnyCancellable?
     /// Receives two-way and pair runs that moved something, as transfers for the history.
     @ObservationIgnored var didRecordRun: ((Transfer) -> Void)?
@@ -401,9 +420,15 @@ final class MirrorManager {
     }
     func remove(_ id: UUID) {
         let transfer = mirrors.first(where: { $0.id == id })?.activeTransferID
+        // A pair's staging folder is its own; the queue's sweep leaves it alone, so it goes with the pair.
+        if let pair = mirrors.first(where: { $0.id == id && $0.mode == .cloudPair }), pair.localURL.lastPathComponent.hasPrefix(TransferQueue.pairScratchPrefix) { try? FileManager.default.removeItem(at: pair.localURL) }
         watchers.removeValue(forKey: id)?.stop()
         if let url = scopedURLs.removeValue(forKey: id) { url.stopAccessingSecurityScopedResource() }
         scheduled.removeValue(forKey: id)?.cancel(); dirty.remove(id); pending.remove(id)
+        // A two-way or pair run in progress stops too: between steps through `shouldStopRun`, and within a transfer
+        // by cancellation.
+        for task in (inFlight.removeValue(forKey: id) ?? [:]).values { task.cancel() }
+        verificationFailures[id] = nil
         pollers.removeValue(forKey: id)?.cancel(); running.remove(id); massDeletionAllowed.remove(id); matchers[id] = nil
         mirrors.removeAll { $0.id == id }
         if let transfer { queue?.cancel(transfer) }
@@ -436,6 +461,9 @@ final class MirrorManager {
         if !paused { scheduleSync(id, immediate: true) }
     }
     func isPaused(_ id: UUID) -> Bool { mirrors.first { $0.id == id }?.paused == true }
+    /// What a running sync asks between two steps: stop when the mirror was paused, and when it was removed, so that
+    /// "Dejar de reflejar" does not leave a run uploading and deleting to the end on its own.
+    func shouldStopRun(_ id: UUID) -> Bool { mirrors.first { $0.id == id }?.paused ?? true }
     /// Whether `transfer` is the upload of a mirror that is paused: it waits for the mirror, not for "Reanudar todas".
     func holdsPaused(_ transfer: Transfer) -> Bool { mirrors.contains { $0.paused && $0.activeTransferID == transfer.id } }
     /// What FSEvents reported for a mirror. While paused the paths are only noted down, relative to the folder and
@@ -578,12 +606,16 @@ final class MirrorManager {
         pending.insert(id)
         scheduled[id]?.cancel()
         let delay = immediate ? Duration.zero : debounce
-        scheduled[id] = Task { [weak self] in
+        let token = UUID()
+        let task = Task { [weak self] in
+            defer { self?.inFlight[id]?[token] = nil }
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled else { return }
             self.scheduled[id] = nil
             await self.sync(id, resumeInterrupted: resumeInterrupted)
         }
+        scheduled[id] = task
+        inFlight[id, default: [:]][token] = task
     }
     private func sync(_ id: UUID, resumeInterrupted: Bool = false) async {
         guard let index = mirrors.firstIndex(where: { $0.id == id }), let queue else { return }
@@ -653,7 +685,7 @@ final class MirrorManager {
         do {
             guard FileManager.default.fileExists(atPath: url.path) else { throw CloudError.message(L("La carpeta local ya no existe en \(url.path).")) }
             let engine = try makeEngine(mirror, account: account, url: url)
-            engine.shouldStop = { [weak self] in self?.isPaused(id) ?? true }
+            engine.shouldStop = { [weak self] in self?.shouldStopRun(id) ?? true }
             engine.allowMassDeletion = massDeletionAllowed.remove(id) != nil
             // Every step updates the baseline in memory; the disk gets it every `flushDelay` and when the run ends.
             engine.persist = { [weak self] baseline in

@@ -170,10 +170,15 @@ final class TransferQueue {
     /// Where cross-cloud transfers stage their bytes. One folder per job, removed when the job completes or is cancelled.
     var scratchRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("iCloudy/Transfers", isDirectory: true)
     func scratchDirectory(for id: UUID) -> URL { scratchRoot.appendingPathComponent(id.uuidString, isDirectory: true) }
+    /// What a cloud pair names its staging folder under `scratchRoot`. A pair's run is not a queue job, so the queue
+    /// cannot tell a live one from a leftover: it never touches these, and the pair removes its own after every run
+    /// and when the pair is removed.
+    static let pairScratchPrefix = "pair-"
     /// Drops staging folders that no unfinished transfer can still use, e.g. after a crash.
     func cleanScratch() {
         let live = Set(items.filter { $0.direction == .transfer && (!$0.finished || tasks[$0.id] != nil) }.map { $0.id.uuidString })
-        for child in (try? FileManager.default.contentsOfDirectory(at: scratchRoot, includingPropertiesForKeys: nil)) ?? [] where !live.contains(child.lastPathComponent) {
+        for child in (try? FileManager.default.contentsOfDirectory(at: scratchRoot, includingPropertiesForKeys: nil)) ?? []
+        where !live.contains(child.lastPathComponent) && !child.lastPathComponent.hasPrefix(Self.pairScratchPrefix) {
             try? FileManager.default.removeItem(at: child)
         }
     }

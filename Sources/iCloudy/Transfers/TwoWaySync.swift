@@ -42,10 +42,12 @@ struct SyncReport: Codable, Equatable {
     var uploaded = 0, downloaded = 0, deletedRemote = 0, deletedLocal = 0, conflicts = 0
     /// Conflicts left alone for the person to decide.
     var unresolved = 0
+    /// Items left alone on both sides because their name differs from another's only in case.
+    var caseClashes = 0
     /// Bytes sent either way, for the history.
     var bytes: Int64 = 0
     init() {}
-    enum CodingKeys: String, CodingKey { case uploaded, downloaded, deletedRemote, deletedLocal, conflicts, unresolved, bytes }
+    enum CodingKeys: String, CodingKey { case uploaded, downloaded, deletedRemote, deletedLocal, conflicts, unresolved, caseClashes, bytes }
     init(from decoder: Decoder) throws {
         // Every counter is optional, so a report written before one existed still reads.
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -55,9 +57,10 @@ struct SyncReport: Codable, Equatable {
         deletedLocal = try values.decodeIfPresent(Int.self, forKey: .deletedLocal) ?? 0
         conflicts = try values.decodeIfPresent(Int.self, forKey: .conflicts) ?? 0
         unresolved = try values.decodeIfPresent(Int.self, forKey: .unresolved) ?? 0
+        caseClashes = try values.decodeIfPresent(Int.self, forKey: .caseClashes) ?? 0
         bytes = try values.decodeIfPresent(Int64.self, forKey: .bytes) ?? 0
     }
-    var isEmpty: Bool { uploaded + downloaded + deletedRemote + deletedLocal + conflicts + unresolved == 0 }
+    var isEmpty: Bool { uploaded + downloaded + deletedRemote + deletedLocal + conflicts + unresolved + caseClashes == 0 }
     var summary: String {
         var parts: [String] = []
         if uploaded > 0 { parts.append(L("\(uploaded) subidos")) }
@@ -66,6 +69,7 @@ struct SyncReport: Codable, Equatable {
         if deletedLocal > 0 { parts.append(L("\(deletedLocal) enviados a la papelera del Mac")) }
         if conflicts > 0 { parts.append(L("\(conflicts) conflictos")) }
         if unresolved > 0 { parts.append(L("\(unresolved) conflictos esperan tu decisión")) }
+        if caseClashes > 0 { parts.append(L("\(caseClashes) elementos sin sincronizar por mayúsculas")) }
         return parts.isEmpty ? L("sin cambios") : parts.joined(separator: ", ")
     }
 }
@@ -96,11 +100,15 @@ enum TwoWayPlanner {
                      allowMassDeletion: Bool = false, exclusions: SyncExclusionMatcher = .none, now: Date = Date(),
                      contents: ContentComparison.Result = .init()) throws -> [SyncAction] {
         let filtered = filteredFiles(local: fullLocal, remote: fullRemote, exclusions: exclusions, now: now)
-        let excludedLocal = fullLocal.filter { exclusions.excludes($0.key, isFolder: $0.value.size == -1) || filtered.contains($0.key) }
-        let excludedRemote = fullRemote.filter { exclusions.excludes($0.key, isFolder: $0.value.isFolder) || filtered.contains($0.key) }
+        // Names that differ only in case are left alone, like excluded ones: on the Mac's disk they are one file, so
+        // carrying either over would overwrite the other and the next run would delete what it no longer sees.
+        let collisions = caseCollisions(local: fullLocal, remote: fullRemote)
+        let collides = { (path: String) in !collisions.isEmpty && isUnder(path, any: collisions) }
+        let excludedLocal = fullLocal.filter { exclusions.excludes($0.key, isFolder: $0.value.size == -1) || filtered.contains($0.key) || collides($0.key) }
+        let excludedRemote = fullRemote.filter { exclusions.excludes($0.key, isFolder: $0.value.isFolder) || filtered.contains($0.key) || collides($0.key) }
         let local = fullLocal.filter { excludedLocal[$0.key] == nil }
         let remote = fullRemote.filter { excludedRemote[$0.key] == nil }
-        let baseline = fullBaseline.filter { !exclusions.excludes($0.key, isFolder: $0.value.isFolder) && !filtered.contains($0.key) }
+        let baseline = fullBaseline.filter { !exclusions.excludes($0.key, isFolder: $0.value.isFolder) && !filtered.contains($0.key) && !collides($0.key) }
         // A folder holding something excluded is not removed as a whole, which would take the excluded item along;
         // its synced contents go one by one and the folder stays. Folder metadata such as .DS_Store does not count.
         func keeps(_ folder: String, _ excluded: [String]) -> Bool {
@@ -177,6 +185,15 @@ enum TwoWayPlanner {
         }
         return creates + transfers + deletes
     }
+    /// Paths that share their spelling, but for case, with another path of either side: `Foo.txt` and `foo.txt` in
+    /// the cloud, or `Fotos` here and `fotos` there. Every one of them is returned, so the planner leaves them and
+    /// everything below them alone until the person renames one. Unicode forms need no folding of their own: Swift
+    /// compares strings by canonical equivalence, so NFC and NFD spellings are already the same key.
+    static func caseCollisions(local: [String: FileStamp], remote: [String: CloudFile]) -> Set<String> {
+        var spellings: [String: Set<String>] = [:]
+        for path in Set(local.keys).union(remote.keys) { spellings[path.lowercased(), default: []].insert(path) }
+        return spellings.values.filter { $0.count > 1 }.reduce(into: Set<String>()) { $0.formUnion($1) }
+    }
     /// Files whose version on either side the size or age filters leave out.
     static func filteredFiles(local: [String: FileStamp], remote: [String: CloudFile], exclusions: SyncExclusionMatcher, now: Date) -> Set<String> {
         guard exclusions.filtersFiles else { return [] }
@@ -234,6 +251,9 @@ final class TwoWaySyncEngine {
     private(set) var unresolvedConflicts: [String] = []
     /// Tests bypass the Finder Trash, which a temporary folder on some volumes does not have.
     var trashLocally: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    /// Called with the target once a download's bytes are down, before the copy here is checked and replaced. Tests
+    /// use it to edit the file at the worst moment.
+    var willReplace: ((URL) throws -> Void)?
 
     init(api: CloudAPI, localRoot: URL, remoteRoot: String, baseline: [String: SyncEntry]) {
         self.api = api; self.localRoot = localRoot; self.remoteRoot = remoteRoot; self.baseline = baseline
@@ -287,6 +307,7 @@ final class TwoWaySyncEngine {
         let contents = try await compareContents(local: local, remote: remote)
         let plan = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents)
         lastPlan = plan
+        report.caseClashes = TwoWayPlanner.caseCollisions(local: local, remote: remote).count
         var touchedRemote: Set<String> = []
         var stopped = false
         for action in plan {
@@ -310,7 +331,9 @@ final class TwoWaySyncEngine {
                 baseline[path] = SyncEntry(local: local[path], remoteID: receipt.remoteID, remoteSize: local[path]?.size, remoteModified: nil, isFolder: false)
                 touchedRemote.insert(path); report.uploaded += 1; report.bytes += local[path]?.size ?? 0
             case .download(let path, let file):
-                try await download(file, to: path)
+                // Saved here since the scan: the person's edit is newer than anything this plan knows, so it is not
+                // replaced. Its baseline stays as it was, and the next run sees both sides changed: a conflict.
+                guard try await download(file, to: path, expecting: local[path]) else { continue }
                 report.downloaded += 1; report.bytes += file.size ?? 0
             case .adopt(let path, let file):
                 baseline[path] = SyncEntry(local: local[path], remoteID: file.id, remoteSize: file.size, remoteModified: file.modified, isFolder: false)
@@ -381,16 +404,24 @@ final class TwoWaySyncEngine {
         return try await ContentComparison.compare(ContentComparison.candidates(local: local, remote: remote, baseline: baseline),
                                                    root: localRoot, local: local, remote: remote)
     }
-    private func download(_ file: CloudFile, to path: String) async throws {
+    /// Brings `file` down to `path`. With `expecting`, the copy here is replaced only if it still is what the scan
+    /// saw (`nil`: nothing there), checked once the bytes are down, right before the swap; otherwise nothing changes
+    /// and the result is false.
+    @discardableResult
+    private func download(_ file: CloudFile, to path: String, expecting: FileStamp?? = .none) async throws -> Bool {
         let target = localRoot.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let temporary = target.deletingLastPathComponent().appendingPathComponent(".icloudy-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try await api.download(file: file, to: temporary)
         if let modified = file.modified { try? FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: temporary.path) }
-        if FileManager.default.fileExists(atPath: target.path) { _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary) }
+        try willReplace?(target)
+        let exists = FileManager.default.fileExists(atPath: target.path)
+        if case .some(let scanned) = expecting, (exists ? try stamp(of: target) : nil) != scanned { return false }
+        if exists { _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary) }
         else { try FileManager.default.moveItem(at: temporary, to: target) }
         baseline[path] = SyncEntry(local: try stamp(of: target), remoteID: file.id, remoteSize: file.size, remoteModified: file.modified, isFolder: false)
+        return true
     }
     private func stamp(of url: URL) throws -> FileStamp {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
