@@ -7,9 +7,22 @@ import AppKit
 //
 // AppKit runs every command on the main thread; the Objective-C names are the ones the dictionary refers to.
 
+extension NSScriptCommand {
+    /// True, with the reason set for the script, while iCloudy is locked: a locked app lists, shows and finds nothing.
+    func refusedWhileLocked() -> Bool {
+        let locked = MainActor.assumeIsolated { AppModel.shared?.appLock.refuses() ?? false }
+        if locked {
+            scriptErrorNumber = errAEEventFailed
+            scriptErrorString = AppLockError.locked.localizedDescription
+        }
+        return locked
+    }
+}
+
 @objc(ICListAccountsCommand)
 final class ListAccountsScriptCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
+        guard !refusedWhileLocked() else { return nil }
         let lines: [String] = MainActor.assumeIsolated {
             guard let model = AppModel.shared else { return [] }
             return model.accounts.map { model.accountTitle($0) + ": " + $0.id }
@@ -26,6 +39,7 @@ final class ShowScriptCommand: NSScriptCommand {
             scriptErrorString = L("Indica un lugar como cuenta:/ruta.")
             return nil
         }
+        guard !refusedWhileLocked() else { return nil }
         MainActor.assumeIsolated {
             ColdStart.deliver { model in
                 NSApp?.activate(ignoringOtherApps: true)
@@ -46,6 +60,7 @@ final class SearchScriptCommand: NSScriptCommand {
             scriptErrorString = L("Indica qué buscar.")
             return nil
         }
+        guard !refusedWhileLocked() else { return nil }
         let accountName = evaluatedArguments?["account"] as? String
         // The answer comes from the network: the script waits for it, the main thread does not.
         suspendExecution()

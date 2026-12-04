@@ -5,8 +5,6 @@ import UniformTypeIdentifiers
 
 struct ConnectView: View {
     @Bindable var model: AppModel
-    private var sheets: Bindable<ExplorerPresentation> { Bindable(model.ui) }
-    @State private var prompts = LoginPrompts.shared
     @State private var showPresets = false
 
     var body: some View {
@@ -81,24 +79,8 @@ struct ConnectView: View {
                 }
             }.padding(30)
         }.frame(width: 470, height: 640).interactiveDismissDisabled(model.ui.connecting)
-            // pCloud comes back without `state`, so the account it connected is named before it is kept.
-            .alert("¿Es esta tu cuenta?", isPresented: Binding(get: { prompts.account != nil }, set: { if !$0 { prompts.answerAccount(false) } }),
-                   presenting: prompts.account) { _ in
-                Button("Conectar") { prompts.answerAccount(true) }
-                Button("No es mía", role: .cancel) { prompts.answerAccount(false) }
-            } message: { question in
-                Text("\(question.service) ha devuelto la cuenta «\(question.email)». Conéctala solo si es la que acabas de autorizar en el navegador.")
-            }
             .onAppear { model.ui.connectionError = nil }
-            .sheet(item: sheets.serverLogin, onDismiss: { model.ui.serverPreset = nil }) { cloud in
-                switch cloud {
-                case .s3: S3LoginView(model: model)
-                case .azure: AzureLoginView(model: model)
-                default: ServerLoginView(model: model, cloud: cloud)
-                }
-            }
-            .sheet(isPresented: sheets.showAdvanced) { AdvancedDriveView(model: model) }
-            .sheet(item: sheets.o2Login) { request in O2WebLoginView(model: model, request: request) }
+            .modifier(ConnectFlowSheets(model: model))
     }
 
     /// A row of the sheet for something that is not a `Cloud` of its own, such as iCloud Drive, a flavour of volume.
@@ -129,10 +111,7 @@ struct ConnectView: View {
     private func providerButton(_ cloud: Cloud, title: LocalizedStringKey, subtitle: LocalizedStringKey, icon: String) -> some View {
         Button {
             // A self-hosted provider needs an address and credentials before anything can be attempted.
-            if cloud == .volume { Task { await model.connectVolume() } }
-            else if cloud.usesWebLogin { model.ui.connectionError = nil; model.ui.o2Login = O2LoginRequest(host: "cloud.o2online.es") }
-            else if cloud.usesPasswordLogin { model.ui.connectionError = nil; model.ui.serverLogin = cloud }
-            else { Task { await model.connect(cloud: cloud) } }
+            model.beginConnecting(cloud)
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.title2).foregroundStyle(tint(cloud)).frame(width: 30)
@@ -157,11 +136,7 @@ struct ConnectView: View {
     }
     /// A service that speaks one of the protocols above, with its address already known.
     private func presetButton(_ preset: ServerPreset) -> some View {
-        Button {
-            model.ui.connectionError = nil
-            model.ui.serverPreset = preset
-            model.ui.serverLogin = preset.cloud
-        } label: {
+        Button { model.beginConnecting(preset) } label: {
             HStack(spacing: 10) {
                 Image(systemName: ServerLoginView.symbol(for: preset.cloud)).foregroundStyle(tint(preset.cloud)).frame(width: 22)
                 Text(verbatim: preset.title).font(.callout)
@@ -172,7 +147,9 @@ struct ConnectView: View {
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: preset.title + ", " + preset.cloud.title))
     }
-    private func tint(_ cloud: Cloud) -> Color {
+    private func tint(_ cloud: Cloud) -> Color { Self.tint(cloud) }
+    /// Each cloud's colour in the connect sheet and the welcome.
+    static func tint(_ cloud: Cloud) -> Color {
         switch cloud {
         case .google: return .green
         case .microsoft: return .blue
@@ -188,5 +165,40 @@ struct ConnectView: View {
         case .s3: return .orange
         case .azure: return .blue
         }
+    }
+}
+
+/// The sheets and the question that adding an account may need on the way: the form of a server or a storage
+/// account, O2's pages, a shared drive and pCloud's «¿Es esta tu cuenta?». Attached wherever an account can be
+/// started, the connect sheet and the welcome; `active` keeps a host from presenting them while another one is on
+/// screen, since both read the same state.
+struct ConnectFlowSheets: ViewModifier {
+    let model: AppModel
+    var active = true
+    @State private var prompts = LoginPrompts.shared
+
+    private func binding<T>(_ path: ReferenceWritableKeyPath<ExplorerPresentation, T?>) -> Binding<T?> {
+        Binding(get: { active ? model.ui[keyPath: path] : nil }, set: { model.ui[keyPath: path] = $0 })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // pCloud comes back without `state`, so the account it connected is named before it is kept.
+            .alert("¿Es esta tu cuenta?", isPresented: Binding(get: { active && prompts.account != nil }, set: { if !$0 { prompts.answerAccount(false) } }),
+                   presenting: prompts.account) { _ in
+                Button("Conectar") { prompts.answerAccount(true) }
+                Button("No es mía", role: .cancel) { prompts.answerAccount(false) }
+            } message: { question in
+                Text("\(question.service) ha devuelto la cuenta «\(question.email)». Conéctala solo si es la que acabas de autorizar en el navegador.")
+            }
+            .sheet(item: binding(\.serverLogin), onDismiss: { model.ui.serverPreset = nil }) { cloud in
+                switch cloud {
+                case .s3: S3LoginView(model: model)
+                case .azure: AzureLoginView(model: model)
+                default: ServerLoginView(model: model, cloud: cloud)
+                }
+            }
+            .sheet(isPresented: Binding(get: { active && model.ui.showAdvanced }, set: { model.ui.showAdvanced = $0 })) { AdvancedDriveView(model: model) }
+            .sheet(item: binding(\.o2Login)) { request in O2WebLoginView(model: model, request: request) }
     }
 }

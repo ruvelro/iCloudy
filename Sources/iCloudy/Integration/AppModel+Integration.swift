@@ -63,6 +63,8 @@ extension AppModel {
     /// Handles a Spotlight result: folders open in place, files open their preview, because only the item itself was indexed.
     func openSpotlightItem(identifier: String) {
         guard !loadingAccounts else { pendingSpotlightItem = identifier; return }
+        // A Spotlight result opens nothing while iCloudy is locked; the lock screen says why.
+        guard !appLock.refuses() else { return }
         guard let decoded = SpotlightIndex.decode(identifier: identifier),
               let entry = spotlight.entry(accountID: decoded.accountID, fileID: decoded.fileID),
               let account = accounts.first(where: { $0.id == decoded.accountID }) else {

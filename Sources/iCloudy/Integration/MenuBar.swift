@@ -14,6 +14,21 @@ struct MenuBarContent: View {
     private var failed: Int { queue.items.filter { $0.state == .failed }.count }
 
     var body: some View {
+        if model.appLock.isLocked { locked } else { unlocked }
+    }
+
+    /// While iCloudy is locked the menu names no file, account, search or job: it says that transfers go on, and
+    /// offers to unlock or to quit.
+    @ViewBuilder private var locked: some View {
+        Text("iCloudy está bloqueado")
+        if !running.isEmpty || waiting > 0 { Text("Las transferencias siguen en marcha") }
+        Divider()
+        Button("Desbloquear iCloudy…") { activate(); Task { await model.appLock.unlock() } }
+        Divider()
+        Button("Salir de iCloudy") { NSApp.terminate(nil) }
+    }
+
+    @ViewBuilder private var unlocked: some View {
         if running.count == 1, let active = running.first {
             Text(active.name)
             Text(active.metrics)
@@ -92,6 +107,12 @@ final class ServicesProvider: NSObject {
         let text = pasteboard.string(forType: .string)
         guard !urls.isEmpty || !(text ?? "").isEmpty else {
             error.pointee = L("No hay archivos ni texto que subir.") as NSString
+            return
+        }
+        // A locked iCloudy says so to the app that asked; a cold start that finds it locked is refused by ColdStart.
+        let locked = MainActor.assumeIsolated { AppModel.shared?.appLock.refuses() ?? false }
+        guard !locked else {
+            error.pointee = AppLockError.locked.localizedDescription as NSString
             return
         }
         // The pasteboard is read above, while the system still holds it; only the upload waits.

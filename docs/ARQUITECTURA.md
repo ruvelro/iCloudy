@@ -20,7 +20,7 @@ Un único paquete SwiftPM sin dependencias externas (`Package.swift`, `swift-too
 
 | Carpeta | Contenido |
 |---|---|
-| `App/` | `AppModel`, el delegado, la escena SwiftUI y `AppEnvironment` (si el proceso es la batería de pruebas). |
+| `App/` | `AppModel`, el delegado, la escena SwiftUI, `AppEnvironment` (si el proceso es la batería de pruebas), `Onboarding` (cuándo se ve la bienvenida y las sugerencias tras la primera cuenta) y `AppLock` («Bloquear iCloudy»: la máquina de estados, LocalAuthentication y las notificaciones del sistema). |
 | `Accounts/` | `AccountDirectory`, `O2SessionKeeper`, el registro de clientes, las cuotas y las extensiones de `AppModel` para conectar y desconectar. |
 | `Explorer/` | Pestañas, paneles, navegación, operaciones de archivo, deshacer, versiones, sin conexión y `ExplorerPresentation`. |
 | `Transfers/` | `TransferQueue`, `TransferWalker`, el planificador, los reflejos (`MirrorManager`, `TwoWaySync`), el historial, la recuperación y la verificación. |
@@ -32,7 +32,7 @@ Un único paquete SwiftPM sin dependencias externas (`Package.swift`, `swift-too
 | `Encryption/` | Bóvedas Cryptomator: criptografía propia (AES-SIV, scrypt…), el proveedor que cifra sobre otro y sus vistas. |
 | `Demo/` | `DemoStore` (archivos simulados en una carpeta local) y `DemoProvider`. |
 | `Compare/`, `Search/`, `Preview/`, `Integration/`, `Diagnostics/`, `FileProvider/`, `Utilities/` | Comparar carpetas y duplicados; búsqueda global y guardada; vista previa y miniaturas; Spotlight, menú, Atajos, notificaciones, el aviso de versiones nuevas (`UpdateChecker`, ver [DISTRIBUCION.md](DISTRIBUCION.md)); registro de diagnóstico; el lado de la app del File Provider; utilidades. |
-| `Views/` | Las vistas SwiftUI, agrupadas por área. |
+| `Views/` | Las vistas SwiftUI, agrupadas por área. `Views/Welcome` es la bienvenida sin cuentas; `LockGate` y `LockView` (`Views/Shared`) sustituyen el contenido de cada ventana mientras iCloudy está bloqueado. |
 
 `CloudAPI.swift` y sus extensiones, en la raíz, son la fachada que la app usa para hablar con un proveedor.
 
@@ -63,6 +63,10 @@ Observación: `TransferQueue`, `OfflineStore`, `LocalCopyIndex`, `StorageQuotaCo
 con transiciones de estado: el explorador (insignias, menús) lo lee para no redibujarse con cada bloque transferido;
 el panel de transferencias lee `items` y sí se redibuja con el progreso. Quedan en `ObservableObject` el historial,
 las copias de OneDrive, la búsqueda global, la vista previa, la conectividad, las bóvedas y `CompareCenter`.
+
+Lo que llega de fuera de la ventana (Atajos, AppleScript, Servicios, el Dock) pasa por `ColdStart.model()`, que espera
+a las cuentas y rechaza con `AppLockError.locked` mientras iCloudy está bloqueado; los enlaces y la línea de órdenes,
+que contestan por su cuenta, lo comprueban en `AppModel.handle(_:)` y `CLIBridge.handle`.
 
 Para abrir un lugar por su ruta (Ir a la carpeta, la barra de ruta, y lo que llegue por URL o por Atajos) la entrada
 es `AppModel.open(path:in:tab:)`, que recorre la ruta como `FileShortcuts.resolve(path:in:)` y, si acaba en un

@@ -119,7 +119,16 @@ final class AppModel {
         set { workspace.current.showingCachedListing = newValue }
     }
     /// True until the stored accounts have been read from the Keychain, which happens after the window is on screen.
-    var loadingAccounts = true { didSet { if !loadingAccounts, oldValue { accountsLoaded.send() } } }
+    var loadingAccounts = true {
+        didSet {
+            if !loadingAccounts, oldValue { accountsLoaded.send() }
+            onboarding.accountsChanged(count: accounts.count, loading: loadingAccounts)
+        }
+    }
+    /// The welcome on a Mac with no account, and the suggestions after the first one.
+    let onboarding = Onboarding()
+    /// «Bloquear iCloudy»: off unless the person turns it on in Configuración.
+    let appLock = AppLock()
     /// Fires once the stored accounts have been read, for what waits on them.
     @ObservationIgnored let accountsLoaded = PassthroughSubject<Void, Never>()
     let oauth = OAuth()
@@ -223,7 +232,14 @@ final class AppModel {
         mirrors.accountLookup = { [weak self] id in self?.accounts.first { $0.id == id } }
         jobs.queue = queue
         jobs.accountLookup = { [weak self] id in self?.accounts.first { $0.id == id } }
-        directory.membershipChanged = { [weak self] in self?.syncFinderDomains() }
+        directory.membershipChanged = { [weak self] in
+            guard let self else { return }
+            syncFinderDomains()
+            onboarding.accountsChanged(count: accounts.count, loading: loadingAccounts)
+        }
+        appLock.didLock = { [weak self] in self?.lockEngaged() }
+        // The lock watches the system only in the app; the tests drive it themselves.
+        if !AppEnvironment.isTesting { appLock.start() }
         o2.touch = { [weak self] account, answered in self?.refreshStorage(account, force: true, then: answered) }
         o2.didRenew = { [weak self] account in self?.reloadVisible(accountID: account.id) }
         loadAccounts()
