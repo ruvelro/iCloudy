@@ -179,6 +179,8 @@ enum TwoWayPlanner {
                 case (let l?, let r?):
                     // The first sync of two copies of the same folder: same size is taken as the same file rather
                     // than doubling every one of them. With a baseline behind them, a disagreement is a conflict.
+                    // Same size is not the same bytes, though, which is why the engine hashes these pairs wherever
+                    // the cloud lists a checksum, asked to or not: `contents.different` is then a conflict.
                     if b == nil, l.size == r.size ?? -2, !contents.different.contains(path) { transfers.append(.adopt(path, r)) }
                     else { transfers.append(.conflict(path, r)) }
                 }
@@ -197,6 +199,15 @@ enum TwoWayPlanner {
             if isMassDeletion(remoteDeletions, of: remoteFiles) { throw MassDeletionRefused(count: remoteDeletions, side: L("la nube")) }
         }
         return creates + transfers + deletes
+    }
+    /// Files on both sides with the same size, no baseline and dates that disagree: the pairs a first sync would
+    /// take for the same file on size alone. Two seconds is what FAT and some servers round a date to.
+    static func unprovenFirstMatches(local: [String: FileStamp], remote: [String: CloudFile], baseline: [String: SyncEntry]) -> [String] {
+        local.compactMap { path, l in
+            guard baseline[path] == nil, l.size != -1, let r = remote[path], !r.isFolder, r.checksum != nil, r.size == l.size else { return nil }
+            if let modified = r.modified, abs(l.modified.timeIntervalSince(modified)) <= 2 { return nil }
+            return path
+        }
     }
     /// Paths that share their spelling, but for case, with another path of either side: `Foo.txt` and `foo.txt` in
     /// the cloud, or `Fotos` here and `fotos` there. Every one of them is returned, so the planner leaves them and
@@ -341,16 +352,44 @@ final class TwoWaySyncEngine {
         return .twoWay(actions: actions, local: local, excluded: TwoWayPlanner.excludedItems(local: local, remote: remote, exclusions: exclusions), massDeletion: refused)
     }
 
+    /// Paths uploaded by the run under way whose date in the cloud is not in the baseline yet.
+    private var touchedRemote: Set<String> = []
+
     func run() async throws -> SyncReport {
+        touchedRemote = []
+        do { return try await carryOut() }
+        catch {
+            // A run that breaks half way has still uploaded files. Without their dates in the baseline the next run
+            // would take every one of them for an edit made in the cloud: downloaded again, or a conflict copy where
+            // the Mac's file changed too. Best effort: the error that stopped the run is the one reported.
+            try? await fillRemoteDates()
+            throw error
+        }
+    }
+
+    /// Uploads leave the remote date unknown; one more listing fills it in so the next run sees them unchanged.
+    private func fillRemoteDates() async throws {
+        guard !touchedRemote.isEmpty else { return }
+        let (remote, _) = try await remoteSnapshot()
+        for path in touchedRemote {
+            guard var entry = baseline[path], let file = remote[path] else { continue }
+            entry.remoteID = file.id; entry.remoteSize = file.size; entry.remoteModified = file.modified
+            baseline[path] = entry
+        }
+        touchedRemote = []
+        try persist?(baseline)
+    }
+
+    private func carryOut() async throws -> SyncReport {
         report = SyncReport()
         resolvedConflicts = []; unresolvedConflicts = []
-        var (local, remote, folders) = try await snapshot()
+        let (local, remote, scannedFolders) = try await snapshot()
+        var folders = scannedFolders
         let contents = try await compareContents(local: local, remote: remote)
         let plan = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents, blocked: ambiguousRemote)
         lastPlan = plan
         report.caseClashes = TwoWayPlanner.caseCollisions(local: local, remote: remote).count
         report.unsafeNames = unsafeRemoteNames + ambiguousRemote.count
-        var touchedRemote: Set<String> = []
         var stopped = false
         for action in plan {
             try Task.checkCancellation()
@@ -427,22 +466,18 @@ final class TwoWaySyncEngine {
             }
             try persist?(baseline)
         }
-        // Uploads leave the remote date unknown; one more listing fills it in so the next run sees them unchanged.
-        if !touchedRemote.isEmpty {
-            (remote, _) = try await remoteSnapshot()
-            for path in touchedRemote {
-                guard var entry = baseline[path], let file = remote[path] else { continue }
-                entry.remoteID = file.id; entry.remoteSize = file.size; entry.remoteModified = file.modified
-                baseline[path] = entry
-            }
-            try persist?(baseline)
-        }
+        try await fillRemoteDates()
         if stopped { throw SyncPaused() }
         return report
     }
 
     private func compareContents(local: [String: FileStamp], remote: [String: CloudFile]) async throws -> ContentComparison.Result {
-        guard compareChecksums else { return .init() }
+        // Without the option, only what a first sync is about to adopt on size alone is hashed: taking two different
+        // versions for one file there means the next edit on either side replaces the other with nobody told.
+        guard compareChecksums else {
+            let doubtful = TwoWayPlanner.unprovenFirstMatches(local: local, remote: remote, baseline: baseline)
+            return doubtful.isEmpty ? .init() : try await ContentComparison.compare(doubtful, root: localRoot, local: local, remote: remote)
+        }
         return try await ContentComparison.compare(ContentComparison.candidates(local: local, remote: remote, baseline: baseline),
                                                    root: localRoot, local: local, remote: remote)
     }

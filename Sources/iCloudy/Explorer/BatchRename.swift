@@ -96,21 +96,38 @@ extension AppModel {
         ui.batchRename = BatchRenameRequest(files: files, account: account, parent: folderID)
     }
 
-    /// Renames every item, stopping at the first refusal. Returns the items as they are named now.
+    /// Renames every item. Returns the items as they are named now. A refusal half way takes back, last step first,
+    /// every rename already made: otherwise the items that went through a temporary name would be left as hidden
+    /// `.icloudy-…` files, which listings and mirrors leave out, and to the person they would be gone.
     @discardableResult
     func applyBatchRename(_ files: [CloudFile], to names: [String], account: Account, api: CloudAPI) async throws -> [CloudFile] {
         var current = files
+        var steps: [(index: Int, previous: String)] = []
         let pairs = Array(zip(files.indices, names)).filter { files[$0.0].name != $0.1 }
-        if BatchRename.needsTwoSteps(files: files, names: names) {
-            for (index, _) in pairs {
-                let temporary = ".icloudy-" + UUID().uuidString.prefix(8) + "-" + current[index].name
-                let change = try await renameOne(current[index], to: temporary, account: account, api: api)
-                current[index] = change.file(current[index])
+        do {
+            if BatchRename.needsTwoSteps(files: files, names: names) {
+                for (index, _) in pairs {
+                    let temporary = ".icloudy-" + UUID().uuidString.prefix(8) + "-" + current[index].name
+                    let previous = current[index].name
+                    let change = try await renameOne(current[index], to: temporary, account: account, api: api)
+                    current[index] = change.file(current[index]); steps.append((index, previous))
+                }
             }
-        }
-        for (index, name) in pairs {
-            let change = try await renameOne(current[index], to: name, account: account, api: api)
-            current[index] = change.file(current[index])
+            for (index, name) in pairs {
+                let previous = current[index].name
+                let change = try await renameOne(current[index], to: name, account: account, api: api)
+                current[index] = change.file(current[index]); steps.append((index, previous))
+            }
+        } catch {
+            var stuck: [String] = []
+            for step in steps.reversed() {
+                do {
+                    let change = try await renameOne(current[step.index], to: step.previous, account: account, api: api)
+                    current[step.index] = change.file(current[step.index])
+                } catch { stuck.append("«\(current[step.index].name)» (\(files[step.index].name))") }
+            }
+            guard !stuck.isEmpty else { throw error }
+            throw CloudError.message(error.localizedDescription + " " + L("No se pudo devolver su nombre a \(stuck.joined(separator: ", ")); entre paréntesis, cómo se llamaba. Los que empiezan por «.icloudy-» están ocultos en la carpeta."))
         }
         return current
     }

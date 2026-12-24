@@ -33,6 +33,23 @@ Cryptomator):
   un nombre que ningún cliente puede descifrar.
 - **El aviso de actualizaciones solo enlaza a las versiones del proyecto en GitHub**; un enlace a cualquier otro sitio
   se rechaza.
+- **Deshacer y rehacer comprueban la carpeta antes de renombrar o mover**, en todas las nubes: si otro elemento ha
+  tomado el nombre desde entonces, no se toca nada.
+- **Un renombrado por lotes que falla a medias devuelve cada nombre**, en vez de dejar archivos ocultos con nombres
+  temporales `.icloudy-…`.
+- **Cryptomator no crea dos veces la misma carpeta de almacenamiento** cuando varios trabajos la necesitan a la vez.
+- **Una sincronización que se corta apunta igualmente las fechas de lo que subió**, así que la siguiente pasada no lo
+  toma por cambios hechos en la nube.
+- **La primera sincronización ya no da por iguales dos versiones solo por medir lo mismo:** donde la nube publica una
+  suma, se comprueba el contenido, y si difiere es un conflicto. Sin suma, sigue decidiendo el tamaño.
+- **Un enlace `icloudy://open` a un archivo lo muestra seleccionado en su carpeta, sin abrir la vista previa:** una
+  página web ya no puede hacer que se descargue un archivo de tu nube.
+
+### Distribución
+
+- **El paquete de publicación es universal** (Apple silicon e Intel); el de depuración sigue siendo solo para este Mac.
+  `ICLOUDY_UNIVERSAL=0` o `=1` cambia cualquiera de los dos.
+- **La extensión del Finder lleva la versión de la app**, escrita por `build-app.sh`, en vez de un `0.7.0` fijo.
 
 ### Corregido: formas de perder archivos al sincronizar
 

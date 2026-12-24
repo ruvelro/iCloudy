@@ -126,7 +126,10 @@ extension AppModel {
             default: NSApp?.activate(ignoringOtherApps: true)
             }
             switch command {
-            case .open(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: false)
+            // A link can come from anywhere: a web page, a message, a document. It shows where a file is and stops
+            // there. Opening the preview would download the file from the person's cloud because somebody else's
+            // page said so; the preview is one press of the space bar away for whoever does want it.
+            case .open(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: true)
             case .reveal(let reference, let path): try await openLink(account: try account(named: reference), path: path, revealing: true)
             case .search(let query): startGlobalSearch(query)
             case .cli(let request): await CLIBridge.shared.handle(request, model: self); return

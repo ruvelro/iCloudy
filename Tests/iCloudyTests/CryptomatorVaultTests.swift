@@ -27,6 +27,8 @@ final class MemoryProvider: CloudSession, CloudProvider {
 
     func list(parent: String, onPage: (([CloudFile]) -> Void)?) async throws -> [CloudFile] {
         operations.append("list")
+        // A real provider answers later, and other work runs meanwhile.
+        if yieldsOnList { await Task.yield(); await Task.yield() }
         return items.filter { $0.value.parent == parent }.map { file($0.key, $0.value) }
     }
     func createFolder(name: String, parent: String) async throws -> String {
@@ -39,6 +41,7 @@ final class MemoryProvider: CloudSession, CloudProvider {
     func contentRequest(for file: CloudFile, exportMime: String?) async throws -> URLRequest { throw CloudError.message("no") }
     /// Makes the next renames fail, as a dropped connection or a 429 would.
     var failRenames = false
+    var yieldsOnList = false
     func rename(file: CloudFile, name: String) async throws {
         operations.append("rename")
         if failRenames { throw CloudError.message("sin conexión") }
@@ -232,6 +235,23 @@ final class CryptomatorVaultTests: XCTestCase {
         XCTAssertFalse(storage.paths.contains { $0.hasSuffix("name.c9s") }, "Sin nombres largos, sin name.c9s")
         let childShort = try await client.list(parent: folderB.id).map(\.id)
         XCTAssertEqual(childShort, childBefore)
+    }
+
+    func testFoldersCreatedAtOnceNeverMakeTheSameStorageFolderTwice() async throws {
+        // 150 new directories share 1024 two-letter shards, so several of them need the same missing shard folder at
+        // the same time. The memory provider refuses a second folder of one name; Drive and Mega would keep both.
+        let storage = MemoryProvider()
+        let (client, _, _) = try await vault(in: storage)
+        storage.yieldsOnList = true
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<150 { group.addTask { @MainActor in _ = try await client.createFolder(name: "Carpeta \(index)", parent: "root") } }
+            try await group.waitForAll()
+        }
+        storage.yieldsOnList = false
+        let folders = storage.items.values.filter(\.folder)
+        XCTAssertEqual(Set(folders.map { $0.parent + "/" + $0.name }).count, folders.count, "No storage folder exists twice")
+        let listed = try await client.list(parent: "root")
+        XCTAssertEqual(listed.count, 150)
     }
 
     func testAMoveWhoseRenameFailsPutsTheFileBackWhereItCanBeRead() async throws {

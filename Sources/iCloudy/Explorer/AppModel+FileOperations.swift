@@ -273,7 +273,7 @@ extension AppModel {
                 try await api.rename(file: file, name: name)
                 let change = try api.identityChange(file: file, name: name)
                 try applyIdentityChange(change, account: account)
-                registerRenameUndo(file, renamed: change.file(file), account: account)
+                registerRenameUndo(file, renamed: change.file(file), parent: parent, account: account)
             } else { _ = try await api.createFolder(name: name, parent: parent) }
             ui.showNameDialog = false; reloadAfterWrite(to: account)
         } catch { self.error = error.localizedDescription }

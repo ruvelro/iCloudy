@@ -182,4 +182,55 @@ final class PreSaleAuditTests: XCTestCase {
             XCTAssertFalse(ok(hostile), hostile)
         }
     }
+
+    // MARK: - Two-way sync: first matches and interrupted runs
+
+    func testAFirstSyncDoesNotTakeTwoVersionsOfTheSameSizeForOneFile() async throws {
+        let root = try temporaryRoot()
+        let local = root.appendingPathComponent("local")
+        try write("versión A", to: local.appendingPathComponent("nota.txt"))
+        try write("lo mismo.", to: local.appendingPathComponent("igual.txt"))
+        // Saved here last week; the cloud's copies are from today.
+        for name in ["nota.txt", "igual.txt"] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7 * 86400)], ofItemAtPath: local.appendingPathComponent(name).path)
+        }
+        let demo = try DemoStore(directory: root.appendingPathComponent("demo")); demo.latency = .zero
+        demo.listsChecksums = true
+        let api = CloudAPI(account: .demo, demo: demo)
+        let remoteRoot = try demo.add(name: "Sync", parent: "root", folder: true)
+        // Same length, other bytes; and one that really is the same file, uploaded at another time.
+        _ = try demo.add(name: "nota.txt", parent: remoteRoot, content: Data("versión B".utf8))
+        _ = try demo.add(name: "igual.txt", parent: remoteRoot, content: Data("lo mismo.".utf8))
+        let engine = TwoWaySyncEngine(api: api, localRoot: local, remoteRoot: remoteRoot, baseline: [:])
+        engine.conflictPolicy = .ask
+        let report = try await engine.run()
+        XCTAssertEqual(report.unresolved, 1, "Two versions: a conflict, not one file")
+        XCTAssertEqual(engine.unresolvedConflicts, ["nota.txt"])
+        XCTAssertNotNil(engine.baseline["igual.txt"], "The same bytes are adopted, whatever the dates")
+        XCTAssertEqual(report.uploaded + report.downloaded, 0)
+        XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("nota.txt"), encoding: .utf8), "versión A")
+    }
+
+    func testARunThatBreaksHalfWayStillRecordsTheDatesOfWhatItUploaded() async throws {
+        let root = try temporaryRoot()
+        let local = root.appendingPathComponent("local")
+        try write("uno", to: local.appendingPathComponent("a.txt"))
+        try write("dos", to: local.appendingPathComponent("b.txt"))
+        let demo = try DemoStore(directory: root.appendingPathComponent("demo")); demo.latency = .zero
+        let api = CloudAPI(account: .demo, demo: demo)
+        let remoteRoot = try demo.add(name: "Sync", parent: "root", folder: true)
+        let first = TwoWaySyncEngine(api: api, localRoot: local, remoteRoot: remoteRoot, baseline: [:])
+        // The run stops after its first upload, the way a dropped connection stops it.
+        var steps = 0
+        first.persist = { _ in steps += 1; if steps == 1 { throw URLError(.networkConnectionLost) } }
+        do { _ = try await first.run(); XCTFail("The run must break") } catch {}
+        let uploaded = first.baseline.values.filter { !$0.isFolder }
+        XCTAssertEqual(uploaded.count, 1)
+        XCTAssertNotNil(uploaded.first?.remoteModified, "Its date in the cloud is known, so the next run does not take it for an edit")
+
+        let second = TwoWaySyncEngine(api: api, localRoot: local, remoteRoot: remoteRoot, baseline: first.baseline)
+        let report = try await second.run()
+        XCTAssertEqual(report.uploaded, 1, "Only the file that never went up")
+        XCTAssertEqual(report.downloaded + report.conflicts, 0)
+    }
 }

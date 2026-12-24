@@ -48,6 +48,35 @@ final class AppModelOperationsTests: XCTestCase {
         }
     }
 
+    func testUndoingARenameDoesNotTakeANameSomethingElseHasSince() async throws {
+        let manager = undoManager()
+        let file = try item("Bienvenido.txt")
+        let api = try model.client(.demo)
+        try await model.applyRename(file, to: "Hola.txt", account: .demo, api: api)
+        let renamed = try item("Hola.txt")
+        registering(manager) { model.registerRenameUndo(file, renamed: renamed, parent: "root", account: .demo) }
+        // Something new takes the old name before ⌘Z.
+        _ = try demo.add(name: "Bienvenido.txt", parent: "root", content: Data("otro archivo".utf8))
+
+        manager.undo()
+        try await wait(until: { self.model.error != nil }, "The undo is refused")
+        XCTAssertEqual(try names().filter { $0 == "Bienvenido.txt" }.count, 1)
+        XCTAssertTrue(try names().contains("Hola.txt"), "The renamed item keeps its name")
+    }
+
+    func testABatchRenameRefusedHalfWayGivesEveryNameBack() async throws {
+        let api = try model.client(.demo)
+        let a = try item("Bienvenido.txt"), b = try item("Prueba de transferencia.bin")
+        // Swapping two names goes through temporary hidden names; the second final rename is refused.
+        demo.failRenameAfter = 3
+        do { try await model.applyBatchRename([a, b], to: ["Prueba de transferencia.bin", "Bienvenido.txt"], account: .demo, api: api); XCTFail("Must fail") }
+        catch { XCTAssertFalse(error.localizedDescription.contains(".icloudy-"), error.localizedDescription) }
+        let left = try names()
+        XCTAssertFalse(left.contains { $0.hasPrefix(".icloudy-") }, "\(left)")
+        XCTAssertEqual(try item("Bienvenido.txt").id, a.id)
+        XCTAssertEqual(try item("Prueba de transferencia.bin").id, b.id)
+    }
+
     func testARenameIsUndoneAndRedone() async throws {
         let manager = undoManager()
         let file = try item("Bienvenido.txt")

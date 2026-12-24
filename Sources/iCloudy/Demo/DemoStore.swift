@@ -10,6 +10,8 @@ final class DemoStore {
     let directory: URL
     var offline = false
     var failNext = false
+    /// Lets this many renames through and refuses the next one, once: a batch that breaks half way. For tests.
+    var failRenameAfter: Int?
     /// Cuts the next download after this many bytes, the way a network drop does. Consumed by that download.
     var failDownloadAfter: Int64?
     var latency: Duration = .milliseconds(60)
@@ -99,6 +101,10 @@ final class DemoStore {
     }
     func rename(_ id: String, name: String) throws {
         try check()
+        if let left = failRenameAfter {
+            failRenameAfter = left > 0 ? left - 1 : nil
+            if left == 0 { throw CloudError.message(L("El servidor rechazó el nuevo nombre o destino.")) }
+        }
         guard let entry = entries[id] else { throw CloudError.notFound(L("El archivo demo ya no existe.")) }
         entries[id] = Entry(file: CloudFile(id: id, name: name, mime: entry.file.mime, size: entry.file.size, modified: Date(), webURL: nil, isFolder: entry.file.isFolder), parent: entry.parent)
         try persist()
