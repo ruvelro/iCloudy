@@ -176,8 +176,8 @@ cancelable y limpieza al cerrar.
 | **Nextcloud en el navegador** | Login Flow v2: inicias sesión en tu servidor, con dos pasos o SSO, y Nextcloud da a iCloudy una contraseña de aplicación propia. Las subidas grandes van por trozos (chunking v2) y se reanudan. |
 | **WebDAV Digest y tokens** | Servidores que solo aceptan Digest, sin que la contraseña viaje, y tokens de acceso OAuth para ownCloud Infinite Scale y similares. |
 | **SFTP que se reanuda** | Subidas y descargas que siguen desde el último byte confirmado, comprobando que el origen no ha cambiado. |
-| **Enlaces `icloudy://`** | `icloudy://open?account=Trabajo&path=/Fotos`, `reveal`, `search?q=…`; «Copiar enlace de iCloudy» en cada elemento. Un enlace solo enseña: nunca borra ni sube. |
-| **Línea de órdenes** | `icloudy ls`, `get`, `put`, `search`, `open`, `jobs run`, hablando con la app abierta. Va en `Contents/Helpers/icloudy`: `ln -s /Applications/iCloudy.app/Contents/Helpers/icloudy /usr/local/bin/icloudy` y después `icloudy pair`. |
+| **Enlaces `icloudy://`** | `icloudy://open?account=Trabajo&path=/Fotos`, `reveal`, `search?q=…`; «Copiar enlace de iCloudy» en cada elemento. Un enlace solo enseña: nunca borra, sube ni descarga. |
+| **Línea de órdenes** | `icloudy ls`, `get`, `put`, `search`, `open`, `jobs run`, hablando con la app abierta. Va en `Contents/Helpers/icloudy`: `ln -s /Applications/iCloudy.app/Contents/Helpers/icloudy /usr/local/bin/icloudy` y después `icloudy pair`. El token no sale de `icloudy`: cada petición va firmada y vale una sola vez. Un trabajo guardado que envía a la papelera del destino lo que ya no está en el origen solo se lanza con `icloudy jobs run <nombre> --yes`. |
 | **Más Atajos** | Subir a una ruta, crear carpetas, mover, enviar a la papelera (con confirmación), buscar devolviendo resultados, sincronizar un reflejo y enlaces con caducidad, con frases en castellano e inglés. |
 | **Spotlight completo** | Opcional por cuenta: los nombres de todo el árbol, hasta un límite, además de lo abierto y los favoritos. |
 | **AppleScript** | `list accounts`, `show "Dropbox:/Fotos"` y `search for "factura"`. |

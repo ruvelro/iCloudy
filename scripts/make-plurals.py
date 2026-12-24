@@ -68,6 +68,10 @@ TABLE = [
     # 0.9 — Transferencias
     ("%lld conflictos esperan tu decisión", "%#@n@ tu decisión", [("n", "%lld conflicto espera", "%lld conflictos esperan")],
      "%#@n@ your decision", [("n", "%lld conflict awaits", "%lld conflicts await")]),
+    ("%lld elementos sin sincronizar por mayúsculas", "%#@n@ por mayúsculas", [("n", "%lld elemento sin sincronizar", "%lld elementos sin sincronizar")],
+     "%#@n@ left alone: names differ only in case", [("n", "%lld item", "%lld items")]),
+    ("%lld elementos de la nube sin sincronizar por su nombre", "%#@n@ por su nombre", [("n", "%lld elemento de la nube sin sincronizar", "%lld elementos de la nube sin sincronizar")],
+     "%#@n@ left alone: their names cannot be used on this Mac", [("n", "%lld cloud item", "%lld cloud items")]),
     ("%lld copiados", "%#@n@", [("n", "%lld copiado", "%lld copiados")], "%#@n@", [("n", "%lld copied", "%lld copied")]),
     ("%lld pendientes o fallidos", "%#@n@", [("n", "%lld pendiente o fallido", "%lld pendientes o fallidos")],
      "%#@n@", [("n", "%lld pending or failed", "%lld pending or failed")]),

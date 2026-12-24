@@ -4,7 +4,7 @@ import CryptoKit
 
 /// What a local file was at one moment: enough to tell a real save from an editor touching the file without changing
 /// a byte, which several do when a document is merely opened.
-struct LocalStamp: Equatable, Sendable {
+struct LocalStamp: Equatable, Sendable, Codable {
     let size: Int64
     let modified: Date
     let digest: String
@@ -75,6 +75,18 @@ struct EditSession: Identifiable, Equatable {
     }
 }
 
+/// What is written down about a session so that a save not yet uploaded outlives the app: quitting, a crash or a
+/// restart with «Cambiado, sin subir» on screen must not cost the person their work.
+struct EditManifest: Codable {
+    let accountID: String
+    var file: CloudFile
+    let parentID: String?
+    let destination: String
+    let fileName: String
+    var baseline: LocalStamp
+    var keptAs: String?
+}
+
 /// Opens cloud files in other apps and brings their changes back.
 ///
 /// Each file gets a private folder of its own under the caches, watched with FSEvents; a save is compared by content
@@ -87,7 +99,11 @@ final class ExternalEditor {
     static let autoUploadKey = "autoUploadExternalEdits"
     private(set) var sessions: [EditSession] = []
     /// Where the private copies live. Tests point it at a folder of their own.
-    @ObservationIgnored var root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    /// Not under the caches, which macOS empties when the disk runs short: a copy may hold the only version of a
+    /// save that has not gone up yet.
+    @ObservationIgnored var root = LocalStore.directory.appendingPathComponent("Editing", isDirectory: true)
+    /// Where the copies lived before, emptied once: nothing there is known to anybody any more.
+    nonisolated static let legacyRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("iCloudy/Editing", isDirectory: true)
     /// Opens the copy in the app, the system's choice when nil, and answers the app that took it. Replaced in tests.
     @ObservationIgnored var launch: (URL, URL?) async throws -> NSRunningApplication? = { file, app in
@@ -141,7 +157,26 @@ final class ExternalEditor {
         guard let url = session(id)?.localURL else { return }
         let stamp = try await blockingIO { try LocalStamp.of(url) }
         update(id) { $0.baseline = stamp; $0.state = .watching }
+        remember(id)
         watch(id)
+    }
+
+    /// Sessions whose save has not reached the cloud: what quitting now would leave for the next launch.
+    var unsaved: [EditSession] {
+        sessions.filter { switch $0.state { case .changed, .failed: return true; default: return false } }
+    }
+
+    private func manifestURL(_ session: EditSession) -> URL {
+        root.appendingPathComponent(session.localURL.deletingLastPathComponent().lastPathComponent + ".json")
+    }
+
+    /// Writes the session down beside its folder. A failure is not reported: the session works the same, it only
+    /// would not come back after a crash.
+    private func remember(_ id: EditSession.ID) {
+        guard let current = session(id), let baseline = current.baseline else { return }
+        let manifest = EditManifest(accountID: current.accountID, file: current.file, parentID: current.parentID, destination: current.destination,
+                                    fileName: current.localURL.lastPathComponent, baseline: baseline, keptAs: current.keptAs)
+        try? LocalStore.save(manifest, to: manifestURL(current))
     }
 
     func attach(_ id: EditSession.ID, app: NSRunningApplication?) {
@@ -203,6 +238,7 @@ final class ExternalEditor {
             if let remote { $0.file = remote }
             $0.staged = nil; $0.transferID = nil; $0.state = .watching
         }
+        remember(id)
         if watchers[id] == nil { finishIfIdle(id) } else { Task { await check(id) } }
     }
 
@@ -237,15 +273,45 @@ final class ExternalEditor {
         pending[id]?.cancel(); pending[id] = nil
         guard let current = session(id) else { return }
         sessions.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: manifestURL(current))
         try? FileManager.default.removeItem(at: current.localURL.deletingLastPathComponent())
     }
 
-    /// Folders left by an earlier run, except those a queued upload still reads.
-    func removeLeftovers(protecting protected: [URL]) {
+    /// Looks at the folders an earlier run left. A copy that was saved after its last upload comes back as a session
+    /// «Cambiado, sin subir», with nobody watching it, so the change can still go up or be discarded by the person.
+    /// Everything else is removed, except what a queued upload still reads.
+    func recoverLeftovers(protecting protected: [URL]) async {
         let kept = Set(protected.map { $0.deletingLastPathComponent().standardizedFileURL.path })
-        for child in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        where !kept.contains(child.standardizedFileURL.path) && !sessions.contains(where: { $0.localURL.deletingLastPathComponent().standardizedFileURL == child.standardizedFileURL }) {
-            try? FileManager.default.removeItem(at: child)
+        let known = Set(sessions.map { $0.localURL.deletingLastPathComponent().standardizedFileURL.path })
+        let root = root
+        let found: [(URL, EditManifest)] = (try? await blockingIO {
+            let files = FileManager.default
+            if root != Self.legacyRoot, !AppEnvironment.isTesting { try? files.removeItem(at: Self.legacyRoot) }
+            var changed: [(URL, EditManifest)] = []
+            for child in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] {
+                let path = child.standardizedFileURL.path
+                var isFolder: ObjCBool = false
+                files.fileExists(atPath: child.path, isDirectory: &isFolder)
+                if !isFolder.boolValue {
+                    // A manifest whose folder is gone describes nothing.
+                    if child.pathExtension == "json", !files.fileExists(atPath: child.deletingPathExtension().path) { try? files.removeItem(at: child) }
+                    continue
+                }
+                if kept.contains(path) || known.contains(path) { continue }
+                let note = root.appendingPathComponent(child.lastPathComponent + ".json")
+                if let data = try? Data(contentsOf: note), let manifest = try? JSONDecoder().decode(EditManifest.self, from: data),
+                   let stamp = try? LocalStamp.of(child.appendingPathComponent(manifest.fileName)), stamp.digest != manifest.baseline.digest {
+                    changed.append((child, manifest)); continue
+                }
+                try? files.removeItem(at: child); try? files.removeItem(at: note)
+            }
+            return changed
+        }) ?? []
+        for (folder, manifest) in found {
+            var session = EditSession(id: UUID(), accountID: manifest.accountID, file: manifest.file, parentID: manifest.parentID,
+                                      destination: manifest.destination, localURL: folder.appendingPathComponent(manifest.fileName))
+            session.baseline = manifest.baseline; session.keptAs = manifest.keptAs; session.state = .changed
+            sessions.append(session)
         }
     }
 

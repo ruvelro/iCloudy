@@ -124,6 +124,8 @@ struct TransferPlanView: View {
                                 HStack(alignment: .firstTextBaseline) {
                                     Image(systemName: issue.blocking ? "exclamationmark.triangle.fill" : "arrow.triangle.2.circlepath")
                                         .foregroundStyle(issue.blocking ? .orange : .secondary)
+                                        // Only the symbol tells an item that fails from one that is converted.
+                                        .accessibilityLabel(issue.blocking ? L("Fallará") : L("Se convertirá o se dejará fuera"))
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(issue.path).lineLimit(1).truncationMode(.middle)
                                         Text(issue.explanation).font(.caption).foregroundStyle(.secondary)

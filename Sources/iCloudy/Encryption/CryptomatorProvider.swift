@@ -119,16 +119,30 @@ final class CryptomatorProvider: CloudSession, CloudProvider {
         return id
     }
 
+    /// Lookups of storage folders under way, so that two callers needing the same one share a single answer.
+    private var folderLookups: [String: Task<CloudFile, Error>] = [:]
+
     /// The storage folder `d/XX/YYYY…` of a directory, created when asked to and missing.
     private func storageFolder(_ dirID: String, create: Bool = false) async throws -> CloudFile {
         if let known = storage[dirID] { return known }
         let cryptor = try keys(), provider = try base()
         let path = try cryptor.directoryPath(dirID)
         func child(_ name: String, of parent: String, create: Bool) async throws -> CloudFile {
-            if let found = try await provider.list(parent: parent, onPage: nil).first(where: { $0.isFolder && $0.name == name }) { return found }
-            guard create else { throw CryptomatorError.malformed(L("falta una carpeta cifrada; puede que no se haya terminado de sincronizar.")) }
-            let id = try await provider.createFolder(name: name, parent: parent)
-            return CloudFile(id: id, name: name, mime: Self.folderMime, size: nil, modified: nil, webURL: nil, isFolder: true)
+            // Looking and then creating are two requests, and the queue runs several jobs at once. Two uploads that
+            // need the same missing folder would both find it missing and both create it; Drive and Mega then keep
+            // two folders of one name, and every client reads only one of them. Whoever comes second waits for the
+            // first one's answer instead.
+            let key = (create ? "c|" : "r|") + parent + "/" + name
+            if let running = folderLookups[key] { return try await running.value }
+            let task = Task { @MainActor () throws -> CloudFile in
+                if let found = try await provider.list(parent: parent, onPage: nil).first(where: { $0.isFolder && $0.name == name }) { return found }
+                guard create else { throw CryptomatorError.malformed(L("falta una carpeta cifrada; puede que no se haya terminado de sincronizar.")) }
+                let id = try await provider.createFolder(name: name, parent: parent)
+                return CloudFile(id: id, name: name, mime: Self.folderMime, size: nil, modified: nil, webURL: nil, isFolder: true)
+            }
+            folderLookups[key] = task
+            defer { folderLookups[key] = nil }
+            return try await task.value
         }
         if dataFolder == nil { dataFolder = try await child(CryptomatorVault.dataName, of: vaultFolderID, create: create) }
         let shard: CloudFile
@@ -171,7 +185,7 @@ final class CryptomatorProvider: CloudSession, CloudProvider {
     private func node(named name: String, in dirID: String) async throws -> Node {
         if let node = listings[dirID]?[name] { return node }
         guard let node = try await readDirectory(dirID)[name] else {
-            throw CloudError.message(L("El elemento ya no está en la bóveda. Actualiza la carpeta."))
+            throw CloudError.notFound(L("El elemento ya no está en la bóveda. Actualiza la carpeta."))
         }
         return node
     }
@@ -377,12 +391,20 @@ final class CryptomatorProvider: CloudSession, CloudProvider {
     /// through both changes for the providers whose ids are paths.
     private func place(_ item: CloudFile, from current: String, into folder: String, named name: String, provider: any CloudProvider) async throws -> CloudFile {
         var item = item
+        let original = item
         if current != folder {
             try await provider.move(file: item, to: folder)
             item = try provider.identityChange(file: item, name: item.name, destination: folder).file(item)
         }
         if item.name != name {
-            try await provider.rename(file: item, name: name)
+            do { try await provider.rename(file: item, name: name) }
+            catch {
+                // Moved and not renamed, the item sits in the new directory under a name encrypted for the old one:
+                // no client can decrypt it, this one included, and to the person the file is gone. It goes back to
+                // where its name still means something before the error is reported.
+                if current != folder, (try? await provider.move(file: item, to: current)) != nil { item = original }
+                throw error
+            }
             item = try provider.identityChange(file: item, name: name, destination: nil).file(item)
         }
         return item

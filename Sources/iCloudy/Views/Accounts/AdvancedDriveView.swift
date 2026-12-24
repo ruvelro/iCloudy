@@ -33,8 +33,7 @@ struct AdvancedDriveView: View {
                     }
                     Spacer()
                     Image(systemName: "plus.circle")
-                }.contentShape(Rectangle())
-                    .onTapGesture { if let host { model.addScopedDrive(drive, from: host); dismiss() } }
+                }.pressableRow { if let host { model.addScopedDrive(drive, from: host); dismiss() } }
             }
             .frame(minHeight: 200)
             .overlay {

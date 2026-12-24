@@ -14,11 +14,14 @@ final class KeychainSafetyTests: XCTestCase {
         var unreadable: Set<String> = []
         /// Another process creates the single item between this one's lookup and its insertion.
         var raceOnAdd: Data?
+        /// Another process writes between this one's read of the revision and its update.
+        var raceOnUpdate: (() throws -> Void)?
         var deletes = 0, updates = 0, secretReads = 0
         var operations: KeychainOperations {
             let base = memory.operations
             return KeychainOperations(update: { query, attributes in
                 self.updates += 1
+                if let race = self.raceOnUpdate { self.raceOnUpdate = nil; try? race() }
                 return self.updateFailure ?? base.update(query, attributes)
             }, add: { attributes, result in
                 if let failure = self.addFailure { return failure }
@@ -187,5 +190,20 @@ final class KeychainSafetyTests: XCTestCase {
         try storage.delete(key: "shared")
         XCTAssertNil(try storage.read(String.self, key: "shared"))
         XCTAssertEqual(try storage.read(String.self, key: "theirs"), "from-the-other-process")
+    }
+
+    func testAWriteBetweenTheReadAndTheUpdateIsNotOverwritten() throws {
+        let backend = Backend()
+        let app = KeychainStorage(operations: backend.operations), other = KeychainStorage(operations: backend.operations)
+        try app.save("old-a", key: "a")
+        XCTAssertEqual(try other.read(String.self, key: "a"), "old-a")
+        // The app has just checked the revision; before its update lands, the other process stores a rotated token.
+        backend.raceOnUpdate = { try other.save("rotated-b", key: "b") }
+        try app.save("new-c", key: "c")
+        let fresh = KeychainStorage(operations: backend.operations)
+        XCTAssertEqual(try fresh.read(String.self, key: "b"), "rotated-b", "Una actualización a ciegas habría borrado lo del otro proceso")
+        XCTAssertEqual(try fresh.read(String.self, key: "c"), "new-c")
+        XCTAssertEqual(try fresh.read(String.self, key: "a"), "old-a")
+        XCTAssertEqual(backend.memory.items.count, 1)
     }
 }

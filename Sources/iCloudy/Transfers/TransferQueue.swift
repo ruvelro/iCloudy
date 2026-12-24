@@ -170,27 +170,71 @@ final class TransferQueue {
     /// Where cross-cloud transfers stage their bytes. One folder per job, removed when the job completes or is cancelled.
     var scratchRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("iCloudy/Transfers", isDirectory: true)
     func scratchDirectory(for id: UUID) -> URL { scratchRoot.appendingPathComponent(id.uuidString, isDirectory: true) }
-    /// Drops staging folders that no unfinished transfer can still use, e.g. after a crash.
+    /// What a cloud pair names its staging folder under `scratchRoot`. A pair's run is not a queue job, so the queue
+    /// cannot tell a live one from a leftover: it never touches these, and the pair removes its own after every run
+    /// and when the pair is removed.
+    static let pairScratchPrefix = "pair-"
+    /// Drops staging folders that no unfinished transfer can still use, e.g. after a crash. The walk and the deletion
+    /// run in the background: a finished copy can leave gigabytes behind, and every job's end used to wait for them.
+    /// A folder made after this moment belongs to a job started since, which the list of live ones cannot know yet.
     func cleanScratch() {
         let live = Set(items.filter { $0.direction == .transfer && (!$0.finished || tasks[$0.id] != nil) }.map { $0.id.uuidString })
-        for child in (try? FileManager.default.contentsOfDirectory(at: scratchRoot, includingPropertiesForKeys: nil)) ?? [] where !live.contains(child.lastPathComponent) {
-            try? FileManager.default.removeItem(at: child)
+        let root = scratchRoot, asked = Date(), pairPrefix = Self.pairScratchPrefix
+        Self.scratchCleaner.async {
+            let keys: Set<URLResourceKey> = [.creationDateKey]
+            for child in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys))) ?? []
+            where !live.contains(child.lastPathComponent) && !child.lastPathComponent.hasPrefix(pairPrefix)
+                && ((try? child.resourceValues(forKeys: keys))?.creationDate ?? .distantPast) <= asked {
+                try? FileManager.default.removeItem(at: child)
+            }
         }
     }
+    /// Removes staging folders of jobs that are leaving the panel, off the main thread and in order with the sweep.
+    nonisolated static func removeScratch(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        scratchCleaner.async { for url in urls { try? FileManager.default.removeItem(at: url) } }
+    }
+    nonisolated private static let scratchCleaner = DispatchQueue(label: "dev.icloudy.scratch-cleaner", qos: .utility)
+    /// Waits for every staging folder deletion asked for so far. For tests.
+    nonisolated static func waitForScratchCleanup() { scratchCleaner.sync {} }
 
     /// Finished jobs the panel keeps. Each mirror pass leaves one, and every one of them used to stay in the file the
     /// queue rewrites, with its whole per-file report, until somebody pressed «Limpiar». The history keeps its own
     /// record of all of them; the panel keeps the newest.
     static let finishedLimit = 300
+    /// Completed jobs that keep their per-file report and what a second run needs ("Reintentar solo lo pendiente",
+    /// "Verificar lo copiado", the CSV). Older ones keep their counters, which is what their report then shows.
+    static let detailedLimit = 20
 
     /// Drops the oldest finished jobs beyond the limit. Only called where no index into `items` is held: when the
     /// queue is read and before jobs are added.
     func trimFinished() {
         let finished = items.filter { $0.finished && tasks[$0.id] == nil }
-        guard finished.count > Self.finishedLimit else { return }
-        let leaving = Set(finished.prefix(finished.count - Self.finishedLimit).map(\.id))
-        for job in items where leaving.contains(job.id) && job.direction == .transfer { try? FileManager.default.removeItem(at: job.localURL) }
-        items.removeAll { leaving.contains($0.id) }
+        if finished.count > Self.finishedLimit {
+            let leaving = Set(finished.prefix(finished.count - Self.finishedLimit).map(\.id))
+            Self.removeScratch(items.filter { leaving.contains($0.id) && $0.direction == .transfer }.map(\.localURL))
+            items.removeAll { leaving.contains($0.id) }
+        }
+        compactFinished()
+    }
+
+    /// Lightens completed jobs, which the queue rewrites every couple of seconds while anything runs. A mirror job
+    /// carried the whole remote tree and every finished job every path it completed, so the file grew to hundreds of
+    /// megabytes. The mirror has absorbed its entries by now (`didFinish` runs first), so they go at once; the empty
+    /// map stays, since it is what marks the job as a mirror's. The per-file state goes once a job is no longer among
+    /// the `detailedLimit` newest finished ones. Failed, cancelled and paused jobs keep everything: a retry resumes
+    /// from it. Returns whether anything changed.
+    @discardableResult
+    func compactFinished() -> Bool {
+        let finished = items.indices.filter { items[$0].finished && tasks[items[$0].id] == nil }
+        let detailed = Set(finished.suffix(Self.detailedLimit))
+        var changed = false
+        for index in finished where items[index].state == .completed {
+            if items[index].mirrorEntries?.isEmpty == false { items[index].mirrorEntries = [:]; changed = true }
+            guard !detailed.contains(index), items[index].hasDetail else { continue }
+            items[index].dropDetail(); changed = true
+        }
+        return changed
     }
 
     /// Coalesced writes batch the per-block checkpoints into one file write every `flushDelay`. Every other change is
@@ -288,8 +332,10 @@ final class TransferQueue {
     func add(_ jobs: [Transfer]) throws {
         trimFinished()
         items += jobs
-        // Written before returning: whoever adds a job may quit right after, and the job must still be there.
-        do { try persist(now: true) } catch { items.removeAll { item in jobs.contains { $0.id == item.id } }; throw error }
+        // Handed to the background writer, in order with every other write of the file. Quitting right after still
+        // finds the job on disk: the app waits for the writer before it exits. Waiting here held the main thread for
+        // the whole encode and write of the queue, for every job added. A store that cannot be written still throws.
+        do { try persist() } catch { items.removeAll { item in jobs.contains { $0.id == item.id } }; throw error }
         stateChanges.send()
         kick()
     }
@@ -456,7 +502,7 @@ final class TransferQueue {
         // Staging folders of cross-cloud transfers used to survive until the next launch, holding on to whole files
         // in the cache of a job the person had already swept away.
         for leaving in items where matches(leaving) && leaving.direction == .transfer {
-            try? FileManager.default.removeItem(at: leaving.localURL)
+            Self.removeScratch([leaving.localURL])
         }
         items.removeAll(where: matches)
         do { try persist() } catch { persistenceError = error.localizedDescription }
@@ -599,6 +645,8 @@ final class TransferQueue {
     /// The task of `id` is over, however it ended: its slot goes to the next job in line.
     private func finish(_ id: UUID) {
         tasks[id] = nil; meters[id] = nil
+        // `didFinish` has had the job by now, so what only a running job needs can go.
+        if compactFinished() { try? persist(coalesce: true) }
         dropConflict(of: id)
         if tasks.isEmpty { claims.removeAll() }
         cleanScratch()

@@ -1,30 +1,75 @@
 name: Release
 
-# Pushing a tag v<VERSION> builds the release bundle, packages it as .zip and .dmg, signs and notarizes them when
-# the Apple secrets exist, and publishes a GitHub release with the CHANGELOG section as notes, the SHA-256 sums, the
-# update feed (appcast.json, appcast.xml) and the filled Homebrew cask. Without the secrets the same files are
-# published with "-unsigned" in their names and a warning at the top of the notes. docs/DISTRIBUCION.md has the
-# whole procedure and the list of secrets.
+# Pushing a tag v<VERSION> runs the tests, builds the release bundle, packages it as .zip and .dmg, signs and
+# notarizes them, attests their build provenance, and publishes a GitHub release with the CHANGELOG section as notes,
+# the SHA-256 sums, the update feed (appcast.json, appcast.xml) and the filled Homebrew cask. docs/DISTRIBUCION.md has
+# the whole procedure and the list of secrets.
+#
+# A tag fails closed: without the Developer ID and notarization secrets nothing is published. An unsigned release
+# (files with "-unsigned" in their names and a warning at the top of the notes) needs someone to ask for it: run the
+# workflow by hand on the tag (Run workflow › Use workflow from › Tags) with allow_unsigned ticked.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      allow_unsigned:
+        description: Publish unsigned and not notarized if the Apple secrets are missing (run it on the tag)
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    # The commit the tag names is tested here, whatever CI said about the branch: nothing is published from a commit
+    # whose tests fail. Same toolchain as the release build.
+    name: Test
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      SWIFT_BACKTRACE: enable=yes,interactive=no
+      ICLOUDY_TEST_TIMEOUT: "300"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: swift build -Xswiftc -warnings-as-errors
+      - name: Test
+        run: swift test --parallel
+
   release:
     name: Build, sign and publish
+    needs: test
     runs-on: macos-26
     timeout-minutes: 90
+    permissions:
+      contents: write
+      # actions/attest-build-provenance signs the attestation with the job's OIDC token and stores it in the repository.
+      id-token: write
+      attestations: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       TAG: ${{ github.ref_name }}
+      # "true" only when someone ran the workflow by hand and ticked allow_unsigned; a pushed tag is always "false".
+      ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned }}
     steps:
+      - name: Run on a tag
+        # Run by hand from a branch, the release would take the branch's name as its tag.
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::error::Run the workflow on the release tag (Use workflow from › Tags), not on ${GITHUB_REF}."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           # The build number is the commit count (scripts/version.sh); a shallow clone would count one.
@@ -61,7 +106,11 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           if [[ -z "$CERTIFICATE" || -z "$IDENTITY" ]]; then
-            echo "::warning::No Developer ID secrets: this release is published unsigned and not notarized."
+            if [[ "$ALLOW_UNSIGNED" != "true" ]]; then
+              echo "::error::No Developer ID secrets. Add them (docs/DISTRIBUCION.md), or run the workflow by hand on the tag with allow_unsigned to publish an unsigned release."
+              exit 1
+            fi
+            echo "::warning::No Developer ID secrets: this release is published unsigned and not notarized, as asked."
             exit 0
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
@@ -90,6 +139,9 @@ jobs:
               echo "ICLOUDY_NOTARY_KEY_ID=$NOTARY_KEY_ID"
               echo "ICLOUDY_NOTARY_ISSUER=$NOTARY_ISSUER"
             } >> "$GITHUB_ENV"
+          elif [[ "$ALLOW_UNSIGNED" != "true" ]]; then
+            echo "::error::No notarization secrets. Add them, or run the workflow by hand on the tag with allow_unsigned."
+            exit 1
           else
             echo "::warning::No notarization secrets: the release is signed but not notarized, so it is marked unsigned."
           fi
@@ -109,6 +161,21 @@ jobs:
         run: |
           bash scripts/package.sh dist/iCloudy.app
           cat dist/release/package.env >> "$GITHUB_ENV"
+          # The secrets can all be there and the signature or the stapling still fail: what counts is what came out.
+          source dist/release/package.env
+          if [[ "$SIGNED" != "true" && "$ALLOW_UNSIGNED" != "true" ]]; then
+            echo "::error::The packages are not Developer ID signed with the notarization stapled; nothing is published."
+            exit 1
+          fi
+
+      - name: Build provenance
+        # A signed statement, kept by GitHub, that these exact files came from this workflow at this commit:
+        # gh attestation verify <file> --repo <owner>/<repo>
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.ZIP }}
+            ${{ env.DMG }}
 
       - name: Notes, update feed and cask
         run: |

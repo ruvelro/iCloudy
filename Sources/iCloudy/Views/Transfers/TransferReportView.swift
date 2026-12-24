@@ -46,6 +46,7 @@ struct TransferReportView: View {
             List(shown) { line in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: line.record.outcome.symbol).foregroundStyle(Self.tint(line.record.outcome)).frame(width: 16)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(line.record.path).lineLimit(1).truncationMode(.middle)
                         if let reason = line.record.reason, !reason.isEmpty {

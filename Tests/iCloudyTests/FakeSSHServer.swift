@@ -50,6 +50,7 @@ final class FakeSSHServer: @unchecked Sendable {
         set { lock.withLock { stored = newValue } }
     }
     private(set) var clientKexAlgorithms: [String] = []
+    private(set) var clientHostKeyAlgorithms: [String] = []
     private(set) var interactiveAnswers: [[String]] = []
     private func note(_ event: String) { lock.withLock { recorded.append(event) } }
 
@@ -163,6 +164,7 @@ final class FakeSSHServer: @unchecked Sendable {
             var names = theirs.reader
             _ = try names.bytes(16)
             clientKexAlgorithms = try names.nameList()
+            clientHostKeyAlgorithms = try names.nameList()
             try keyExchange(clientKexInit: theirs.payload, serverKexInit: ours)
             note("kex-done")
             try authenticateAndOpen()

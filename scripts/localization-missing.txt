@@ -1,0 +1,2 @@
+'cloud.o2online.es'
+'https://cuenta.blob.core.windows.net'

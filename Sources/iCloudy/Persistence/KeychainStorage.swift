@@ -122,30 +122,37 @@ final class KeychainStorage: @unchecked Sendable {
         return item[kSecAttrGeneric as String] as? Data ?? Data()
     }
 
-    /// Applies a change to the stored contents. An item another process created in the meantime is reread and the
-    /// change applied again on top, never overwritten blind; nothing is deleted to make room.
+    /// Applies a change to the stored contents, as a compare-and-swap: the update only matches the item while it still
+    /// carries the revision that was read, so a write another process slipped in between the read and the update
+    /// makes it miss, and the item is reread and the change applied again on top. Likewise an item another process
+    /// created in the meantime. Nothing is overwritten blind, and nothing is deleted to make room.
     private func mutate(_ change: (inout Contents) -> Void) throws {
         var status = errSecSuccess
-        for _ in 0..<2 {
+        for _ in 0..<4 {
             var next = try current()
             change(&next.contents)
             if legacyListed, let legacyKeys { next.contents.retired.formIntersection(legacyKeys) }
             let data = try JSONEncoder().encode(next.contents)
             let revision = Data(UUID().uuidString.utf8)
-            if next.revision != nil {
-                status = operations.update(query as CFDictionary, [kSecValueData as String: data, kSecAttrGeneric as String: revision] as CFDictionary)
-            } else { status = errSecItemNotFound }
-            if status == errSecItemNotFound {
+            if let read = next.revision {
+                var expected = query
+                // An item written before revisions existed has none to compare; it can only be updated as it is.
+                if !read.isEmpty { expected[kSecAttrGeneric as String] = read }
+                status = operations.update(expected as CFDictionary, [kSecValueData as String: data, kSecAttrGeneric as String: revision] as CFDictionary)
+                // Moved or gone since it was read: start again from what is there now.
+                if status == errSecItemNotFound { snapshot = nil; continue }
+            } else {
                 var insert = query
                 insert[kSecValueData as String] = data
                 insert[kSecAttrGeneric as String] = revision
                 insert[kSecAttrLabel as String] = "iCloudy"
                 insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
                 status = operations.add(insert as CFDictionary, nil)
+                if status == errSecDuplicateItem { snapshot = nil; continue }
             }
-            if status == errSecSuccess { snapshot = Snapshot(contents: next.contents, revision: revision); return }
-            guard status == errSecDuplicateItem else { break }
-            snapshot = nil
+            guard status == errSecSuccess else { break }
+            snapshot = Snapshot(contents: next.contents, revision: revision)
+            return
         }
         throw CloudError.message(L("No se pudo guardar en el Llavero (\(String(status))). Puede que haya que volver a conectar esa cuenta."))
     }
@@ -221,7 +228,11 @@ final class MemoryKeychain: @unchecked Sendable {
         KeychainOperations(update: { query, changes in
             let query = query as NSDictionary as! [String: Any], changes = changes as NSDictionary as! [String: Any]
             return self.lock.withLock {
-                let indices = self.items.indices.filter { self.matches(self.items[$0], query) }
+                // An attribute in the query narrows the match, as in `SecItemUpdate`: the revision makes it conditional.
+                let revision = query[kSecAttrGeneric as String] as? Data
+                let indices = self.items.indices.filter {
+                    self.matches(self.items[$0], query) && (revision == nil || self.items[$0][kSecAttrGeneric as String] as? Data == revision)
+                }
                 guard !indices.isEmpty else { return errSecItemNotFound }
                 for index in indices { self.items[index].merge(changes) { $1 } }
                 return errSecSuccess

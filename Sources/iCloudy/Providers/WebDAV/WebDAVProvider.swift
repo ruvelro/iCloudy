@@ -52,10 +52,15 @@ extension WebDAVProvider {
         }
         // A Nextcloud in maintenance answers 503 with a Retry-After, and a busy one 429. The shared policy repeats
         // only what is safe to repeat: the RFC 4918 reads are idempotent although CloudSession does not know them.
-        return try await sendRetrying(&request, repeatable: Self.webdavReads.contains(method.uppercased()))
+        return try await sendRetrying(&request, repeatable: Self.webdavReads.contains(method.uppercased()),
+                                      onlyRefusals: Self.webdavRefusable.contains(method.uppercased()))
     }
     /// WebDAV methods that change nothing, or do the same thing twice as once.
     nonisolated static let webdavReads: Set<String> = ["PROPFIND", "PROPPATCH", "REPORT", "SEARCH", "OPTIONS"]
+    /// Methods repeated only after a 429 or a 503, which say the server did not take the request. Should one have
+    /// landed anyway, its repeat is refused (405 for an existing collection, 412 under `Overwrite: F`, 404 for a
+    /// source already moved) instead of being applied twice; after any other failure they are not repeated.
+    nonisolated static let webdavRefusable: Set<String> = ["MKCOL", "MOVE", "COPY"]
 
     private static let propfindBody = """
     <?xml version="1.0" encoding="utf-8"?>
@@ -100,7 +105,7 @@ extension WebDAVProvider {
         request.setValue(try webdavURL(path).absoluteString, forHTTPHeaderField: "Destination")
         request.setValue("F", forHTTPHeaderField: "Overwrite") // never clobber something already there
         var mutable = request
-        let (data, response) = try await send(&mutable)
+        let (data, response) = try await sendRetrying(&mutable, onlyRefusals: Self.webdavRefusable.contains(method))
         try HTTP.validate(response, data: data)
     }
     /// What the item is called on the server: the last segment of its path. `file.name` is the `displayname`, which
@@ -204,22 +209,41 @@ extension WebDAVProvider {
         if usesChunkedUpload(cursor) {
             return try await nextcloudChunkedUpload(local: local, path: path, replacing: replacing, cursor: &cursor, save: save, progress: progress)
         }
-        var request = try await request(try webdavURL(path), method: "PUT")
+        let url = try webdavURL(path)
+        var request = try await request(url, method: "PUT")
         request.timeoutInterval = 3600
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if replacing == nil { request.setValue("*", forHTTPHeaderField: "If-None-Match") } // do not overwrite by accident
         let total = cursor.total
         let delegate = UploadProgress { sent in Task { @MainActor in progress(min(sent, total), total) } }
         cursor.offset = 0; try save(cursor)
-        var (data, response) = try await session.upload(for: request, fromFile: local, delegate: delegate)
-        // The PUT streams from the file and so bypasses `send`: a Digest nonce that went stale is answered here.
-        if let http = response as? HTTPURLResponse, http.statusCode == 401,
-           let header = try await answer(http, method: "PUT", url: request.url ?? webdavURL(path)) {
-            request.setValue(header, forHTTPHeaderField: "Authorization")
-            (data, response) = try await session.upload(for: request, fromFile: local, delegate: delegate)
-            if (response as? HTTPURLResponse)?.statusCode == 401 { expireSession(); throw CloudError.sessionExpired(nil) }
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var (data, response) = try await session.upload(for: request, fromFile: local, delegate: delegate)
+            // The PUT streams from the file and so bypasses `send`, whose 401 policy is applied here: a Digest nonce
+            // that went stale is answered, and a Basic password the server stopped accepting expires the session.
+            if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+                var header = try await answer(http, method: "PUT", url: url)
+                if header == nil { header = try await renewedAuthorization(after: http) }
+                if let renewed = header {
+                    request.setValue(renewed, forHTTPHeaderField: "Authorization")
+                    (data, response) = try await session.upload(for: request, fromFile: local, delegate: delegate)
+                    if (response as? HTTPURLResponse)?.statusCode == 401 { expireSession(); throw CloudError.sessionExpired(nil) }
+                }
+            }
+            // The body is read again from the file, so a busy server or one in maintenance is simply asked again.
+            // Creating a new file (If-None-Match) is repeated only after a refusal: after a 5xx it may have landed,
+            // and its repeat would then fail with a 412 that blames the person for a file the upload itself made.
+            if attempt < 3, let delay = Self.retryDelay(response, method: "PUT", attempt: attempt, onlyRefusals: replacing == nil) {
+                attempt += 1
+                Diagnostics.retrying(account, method: "PUT", url: url, status: (response as? HTTPURLResponse)?.statusCode, attempt: attempt, delay: delay)
+                try await Task.sleep(for: .seconds(delay))
+                continue
+            }
+            try HTTP.validate(response, data: data)
+            break
         }
-        try HTTP.validate(response, data: data)
         cursor.offset = total; cursor.complete = true; try save(cursor); progress(total, total)
         // Plain WebDAV reports no checksum, so the upload cannot be verified beyond the server accepting it.
         return UploadReceipt(remoteID: path, verification: .unavailable)
@@ -296,6 +320,20 @@ final class WebDAVParserDelegate: NSObject, XMLParserDelegate {
         }
         text = ""
     }
+    /// `path` without the leading `base`, compared case-insensitively and only at a segment boundary: base `/dav`
+    /// is the prefix of `/dav/x` but not of `/davfiles/x`. Nil when it is not a prefix. The comparison walks both
+    /// strings character by character, so a case mapping that changes the length (`ß` to `SS`) cannot cut the
+    /// original in the wrong place.
+    static func strip(_ base: String, from path: String) -> String? {
+        guard !base.isEmpty else { return nil }
+        var index = path.startIndex
+        for character in base {
+            guard index < path.endIndex, path[index].lowercased() == character.lowercased() else { return nil }
+            index = path.index(after: index)
+        }
+        guard index == path.endIndex || path[index] == "/" else { return nil }
+        return String(path[index...])
+    }
     private func finishResponse() {
         guard !href.isEmpty else { return }
         // An href may be absolute or path-only, and is always percent-encoded.
@@ -303,7 +341,7 @@ final class WebDAVParserDelegate: NSObject, XMLParserDelegate {
         var path = rawPath
         // Some servers, and most reverse proxies, echo the base with different capitalisation. Leaving it in made
         // every id carry the prefix twice once it was turned back into a URL.
-        if !basePath.isEmpty, path.lowercased().hasPrefix(basePath.lowercased()) { path = String(path.dropFirst(basePath.count)) }
+        if let relative = Self.strip(basePath, from: path) { path = relative }
         path = WebDAVProvider.webdavNormalize(path.isEmpty ? "/" : path)
         let name = properties["displayname"] ?? path.split(separator: "/").last.map(String.init) ?? "/"
         let file = CloudFile(id: path, name: name,

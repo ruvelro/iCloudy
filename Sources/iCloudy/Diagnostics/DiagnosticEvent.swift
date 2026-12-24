@@ -71,6 +71,8 @@ enum DiagnosticStage {
     static let sftp = "sftp"
     static let mega = "mega"
     static let o2 = "o2"
+    /// iCloudy's own files in Application Support: one that could not be read or written.
+    static let store = "store"
 }
 
 /// One line of `events.jsonl`. Every field has already been through the redactor by the time an event exists: there

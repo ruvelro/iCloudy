@@ -163,6 +163,8 @@ final class AppModel {
         if let problem = recents.loadError { self.error = problem }
         recents.saveFailed = { [weak self] message in self?.error = message }
         favoriteStore.saveFailed = { [weak self] message in self?.error = message }
+        if let problem = localCopies.loadError { self.error = problem }
+        localCopies.saveFailed = { [weak self] message in self?.error = message }
         favoriteStore.didChange = { [weak self] in self?.refreshSpotlightFavorites() }
         // The tabs of the last session, put right against the accounts once those have been read.
         if let restored = workspaceStore.load() { workspace = restored }
@@ -214,8 +216,9 @@ final class AppModel {
             guard let self, editor.autoUpload else { return }
             Task { await self.uploadEdits(id) }
         }
-        // Copies left by an earlier run are not watched by anyone any more; those a paused upload reads stay.
-        if !AppEnvironment.isTesting { editor.removeLeftovers(protecting: queue.protectedLocalURLs) }
+        // Copies left by an earlier run are not watched by anyone any more; those a paused upload reads stay, and
+        // those saved and never uploaded come back to be uploaded.
+        if !AppEnvironment.isTesting { Task { [editor, queue] in await editor.recoverLeftovers(protecting: queue.protectedLocalURLs) } }
         mirrors.queue = queue
         configureTransferPolicy()
         mirrors.accountLookup = { [weak self] id in self?.accounts.first { $0.id == id } }

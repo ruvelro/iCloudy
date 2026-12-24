@@ -38,6 +38,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ColdStart.deliver { $0.enqueueUploads(files) }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let unsaved = current?.editor.unsaved, !unsaved.isEmpty {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L("Hay cambios sin subir")
+            let names = unsaved.prefix(5).map { "«\($0.remoteName)»" }.joined(separator: ", ")
+            alert.informativeText = L("Guardaste cambios en \(names) que todavía no están en la nube. Si sales ahora, iCloudy conserva las copias y te las ofrecerá para subir la próxima vez que lo abras.")
+            alert.addButton(withTitle: L("Continuar en iCloudy"))
+            alert.addButton(withTitle: L("Salir"))
+            if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
+        }
         guard current?.hasActiveTransfers == true else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = L("Hay transferencias pendientes")

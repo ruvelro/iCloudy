@@ -158,6 +158,16 @@ private struct EventRow: View {
         case .trace: return ("circle.fill", .secondary)
         }
     }
+    /// What the symbol says, for VoiceOver: the colour and the shape are the only marks of the kind of event.
+    private var severityName: String {
+        switch event.severity {
+        case .error: return L("Error")
+        case .retry: return L("Reintento")
+        case .summary: return L("Resumen")
+        case .notice: return L("Aviso")
+        case .trace: return L("Traza")
+        }
+    }
     private var request: String {
         var parts: [String] = []
         if let method = event.method { parts.append(method) }
@@ -173,7 +183,7 @@ private struct EventRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol.0).foregroundStyle(symbol.1).font(.caption)
+            Image(systemName: symbol.0).foregroundStyle(symbol.1).font(.caption).accessibilityLabel(severityName)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(event.time, format: .dateTime.hour().minute().second()).monospacedDigit()

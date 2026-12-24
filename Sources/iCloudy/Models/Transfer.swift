@@ -100,6 +100,15 @@ extension Transfer {
         guard direction == .download || integrity == .failed else { return }
         record(key, FileOutcome(integrity), path: path, reason: reason)
     }
+    /// True while the job still holds per-file state: the report, or what a run resumes from.
+    var hasDetail: Bool {
+        !report.isEmpty || !completedPaths.isEmpty || !names.isEmpty || !folders.isEmpty || !uncertainFolders.isEmpty || !replacements.isEmpty
+    }
+    /// Forgets the per-file state of a completed job. Its counters stay, and its report then shows one line built
+    /// from them, as it does for a job that never had one.
+    mutating func dropDetail() {
+        report = [:]; completedPaths = []; names = [:]; folders = [:]; uncertainFolders = []; replacements = [:]
+    }
     enum CodingKeys: String, CodingKey {
         case id, batchID, name, destination, accountID, direction, localURL, bookmark, parent, file, exportMime, exportExtension
         case state, detail, bytes, total, bytesPerSecond, attempts, batchChoice, completedPaths, folders, uncertainFolders, names, replacements, uploads

@@ -155,6 +155,7 @@ struct AccountAppearanceEditor: View {
                         Circle().fill(tint.color).frame(width: 24, height: 24)
                             .overlay { if draft.tint == tint { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
                     }.buttonStyle(.plain).help(tint.title).accessibilityLabel(tint.title)
+                        .accessibilityAddTraits(draft.tint == tint ? .isSelected : [])
                 }
             }
             Text("Iconos predefinidos").font(.headline)
@@ -167,6 +168,7 @@ struct AccountAppearanceEditor: View {
                         }.frame(maxWidth: .infinity).padding(8)
                             .background(draft.icon == preset.id ? draft.tint.color.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }.buttonStyle(.plain).accessibilityLabel(LocalizedStringKey(preset.title))
+                        .accessibilityAddTraits(draft.icon == preset.id ? .isSelected : [])
                 }
             }
             HStack {

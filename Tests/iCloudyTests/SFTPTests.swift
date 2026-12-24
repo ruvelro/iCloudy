@@ -155,6 +155,41 @@ final class SFTPTests: XCTestCase {
         XCTAssertNotEqual(derived, SSHKeyDerivation.derive(sharedSecret: k, exchangeHash: h, letter: "D", sessionID: session, length: 48))
     }
 
+    func testAPinnedHostKeyPutsItsAlgorithmsFirst() {
+        var rsa = SSHWriter(); rsa.string("ssh-rsa"); rsa.mpint(Data([1, 0, 1])); rsa.mpint(Data(repeating: 0xC5, count: 256))
+        let order = SSHAlgorithms.hostKeys(preferring: rsa.data)
+        XCTAssertEqual(Array(order.prefix(2)), ["rsa-sha2-512", "rsa-sha2-256"])
+        XCTAssertEqual(Set(order), Set(SSHAlgorithms.hostKeys))
+        // The server now also has ed25519, which it lists first: the pinned RSA key is still the one negotiated.
+        XCTAssertEqual(SSHAlgorithms.negotiate(order, ["ssh-ed25519", "rsa-sha2-256", "rsa-sha2-512"]), "rsa-sha2-512")
+        XCTAssertEqual(SSHAlgorithms.hostKeys(preferring: nil), SSHAlgorithms.hostKeys)
+    }
+
+    func testTheHostKeyMustBeOfTheNegotiatedAlgorithm() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        var blob = SSHWriter(); blob.string("ssh-ed25519"); blob.string(key.publicKey.rawRepresentation)
+        let hash = Data(SHA256.hash(data: Data("H".utf8)))
+        var signature = SSHWriter(); signature.string("ssh-ed25519"); signature.string(try key.signature(for: hash))
+        XCTAssertTrue(try SSHHostKey.verify(blob: blob.data, signature: signature.data, message: hash, algorithm: "ssh-ed25519"))
+        XCTAssertFalse(try SSHHostKey.verify(blob: blob.data, signature: signature.data, message: hash, algorithm: "rsa-sha2-512"),
+                       "Acordar RSA y presentar otra clave no es cumplir lo acordado")
+        XCTAssertEqual(SSHHostKey.keyType(forAlgorithm: "rsa-sha2-256"), "ssh-rsa")
+        XCTAssertEqual(SSHHostKey.keyType(forAlgorithm: "ecdsa-sha2-nistp384"), "ecdsa-sha2-nistp384")
+    }
+
+    func testAnAlteredOrShortMACIsRefusedAsTampering() throws {
+        // The MAC is compared in constant time, and a trailer of the wrong length is a mismatch, not a crash.
+        for mac in ["hmac-sha2-256-etm@openssh.com", "hmac-sha2-256"] {
+            let (sender, receiver) = try pair(cipher: "aes128-ctr", mac: mac)
+            var wire = try sender.seal(Data("hola".utf8))
+            wire[wire.count - 1] ^= 0x80
+            XCTAssertThrowsError(try open(wire, with: receiver), mac) { XCTAssertTrue($0 is SSHPacketCipher.Tampered, "\($0)") }
+        }
+        XCTAssertTrue(AESModes.constantTimeEqual([1, 2, 3], [1, 2, 3]))
+        XCTAssertFalse(AESModes.constantTimeEqual([1, 2, 3], [1, 2, 4]))
+        XCTAssertFalse(AESModes.constantTimeEqual([1, 2, 3], [1, 2]))
+    }
+
     func testNegotiationTakesTheClientsFirstPreferenceTheServerAlsoLists() {
         XCTAssertEqual(SSHAlgorithms.negotiate(["a", "b", "c"], ["c", "b"]), "b")
         XCTAssertNil(SSHAlgorithms.negotiate(["a"], ["b"]))

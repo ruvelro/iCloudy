@@ -347,6 +347,10 @@ final class CompareCenter: NSObject, ObservableObject, NSWindowDelegate {
         scannedRoots.indices.contains(candidate.rootIndex) ? scannedRoots[candidate.rootIndex] : nil
     }
 
+    /// The apps that sync a folder some marked file lives in, by name. Deleting there is also deleting in that app's
+    /// cloud, which the confirmation says.
+    var syncedFolderDeletions: [String] { Set(markedCandidates.compactMap(\.syncedBy)).sorted() }
+
     /// Accounts among the marked files where deleting is final, by name. The confirmation lists them.
     var permanentDeletions: [String] {
         let ids = Set(markedCandidates.compactMap { location(of: $0)?.accountID })

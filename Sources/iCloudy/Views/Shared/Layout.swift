@@ -31,3 +31,18 @@ struct ToolbarSeparator: View {
             .accessibilityHidden(true)
     }
 }
+
+extension View {
+    /// A list row that does one thing when clicked, made to behave as the button it looks like: VoiceOver reads it as
+    /// one and can press it, and with the keyboard focus on it Return or Space press it. A Button would do the same,
+    /// but inside a List it takes no focus unless full keyboard access is turned on.
+    func pressableRow(_ action: @escaping () -> Void) -> some View {
+        contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .focusable()
+            .onKeyPress(keys: [.return, .space]) { _ in action(); return .handled }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}

@@ -35,7 +35,9 @@ final class CloudAPI {
     func invalidate() { provider.invalidate() }
     func token(force: Bool = false) async throws -> String { try await provider.token(force: force) }
     func send(_ request: inout URLRequest) async throws -> (Data, URLResponse) { try await provider.send(&request) }
-    func json(_ url: URL, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] { try await provider.json(url, method: method, body: body) }
+    func json(_ url: URL, method: String = "GET", body: [String: Any]? = nil, repeatable: Bool = false) async throws -> [String: Any] {
+        try await provider.json(url, method: method, body: body, repeatable: repeatable)
+    }
     func rootID() async throws -> String {
         return try await provider.rootID()
     }

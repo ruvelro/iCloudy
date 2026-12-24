@@ -37,15 +37,26 @@ extension AppModel {
     }
 
     /// After a rename that went through. Undoing renames the new item back; redoing renames the original again.
-    func registerRenameUndo(_ file: CloudFile, renamed: CloudFile, account: Account) {
+    func registerRenameUndo(_ file: CloudFile, renamed: CloudFile, parent: String? = nil, account: Account) {
         registerUndoable(L("Renombrar"), account: account, undo: { model, api in
-            try await model.applyRename(renamed, to: file.name, account: account, api: api)
+            try await model.applyRename(renamed, to: file.name, in: parent, account: account, api: api)
         }, redo: { model, api in
-            try await model.applyRename(file, to: renamed.name, account: account, api: api)
+            try await model.applyRename(file, to: renamed.name, in: parent, account: account, api: api)
         })
     }
 
-    func applyRename(_ file: CloudFile, to name: String, account: Account, api: CloudAPI) async throws {
+    /// Whatever took the name or the place since the step was recorded is not this step's to replace. Renaming and
+    /// moving by hand check the folder first; undoing and redoing them has to as well, or ⌘Z after uploading a new
+    /// file under the old name would overwrite it where the provider lets a rename do that.
+    func ensureFree(_ name: String, in folder: String, except id: String, api: CloudAPI) async throws {
+        let siblings = try await api.list(parent: folder)
+        guard !siblings.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            throw CloudError.conflict(L("Ya hay otro elemento llamado «\(name)» en esa carpeta. No se ha cambiado nada."))
+        }
+    }
+
+    func applyRename(_ file: CloudFile, to name: String, in parent: String? = nil, account: Account, api: CloudAPI) async throws {
+        if let parent { try await ensureFree(name, in: parent, except: file.id, api: api) }
         try await api.rename(file: file, name: name)
         try applyIdentityChange(api.identityChange(file: file, name: name), account: account)
     }
@@ -61,6 +72,7 @@ extension AppModel {
     }
 
     func applyMove(_ file: CloudFile, to destination: String, account: Account, api: CloudAPI) async throws {
+        try await ensureFree(file.name, in: destination, except: file.id, api: api)
         try await api.move(file: file, to: destination)
         try applyIdentityChange(api.identityChange(file: file, name: file.name, destination: destination), account: account)
     }

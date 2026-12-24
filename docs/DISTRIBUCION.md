@@ -9,9 +9,9 @@ que es lo que sale ahora, y **firmado y notarizado**, que sale solo en cuanto ex
 
 | Pieza | Qué hace |
 |---|---|
-| `VERSION` | El único sitio donde se escribe la versión a mano (`0.7.0`). |
+| `VERSION` | El único sitio donde se escribe la versión a mano (`0.9.0`). |
 | `scripts/version.sh` | Lee `VERSION`; con `--build`, el número de compilación: `git rev-list --count HEAD`. |
-| `scripts/build-app.sh` | Compila el `.app` y escribe esas dos cifras en `CFBundleShortVersionString` y `CFBundleVersion`. El `Info.plist` del repositorio lleva `0.0.0` y `0` a propósito, para que no haya una segunda fuente. |
+| `scripts/build-app.sh` | Compila el `.app` y escribe esas dos cifras en `CFBundleShortVersionString` y `CFBundleVersion`. En release el binario es universal (arm64 y x86_64); `ICLOUDY_UNIVERSAL=0` lo deja solo para la máquina que compila. El `Info.plist` del repositorio lleva `0.0.0` y `0` a propósito, para que no haya una segunda fuente. |
 | `scripts/release.py` | `check`: `VERSION`, el último encabezado de `CHANGELOG.md`, el distintivo del README y, si se le da, la etiqueta coinciden. `notes`: la sección del registro de cambios de una versión. `appcast`: el aviso de versiones. `cask`: la fórmula de Homebrew rellena. |
 | `scripts/notarize.sh` | Firma con Developer ID, notariza y grapa el `.app` o el `.dmg`. Sin identidad no hace nada y lo dice. |
 | `scripts/package.sh` | Crea el `.zip`, el `.dmg` y `SHA256SUMS.txt` en `dist/release/`. |
@@ -41,8 +41,14 @@ otra versión que `VERSION`.
 Una versión con guion (`1.0.0-rc.1`) se publica como *pre-release*. GitHub no la cuenta como «la última», así que
 el comprobador de actualizaciones no la ofrece a nadie: sirve para probar.
 
-Sin secretos, la versión sale igual, con «(sin firmar)» en el título, `-unsigned` en los nombres y un aviso al
-principio de las notas que explica cómo abrirla (botón derecho › Abrir) y cómo comprobar la suma.
+Antes de compilar, el flujo pasa las pruebas (`swift test`) sobre el commit de la etiqueta; si fallan, no se
+publica nada. Cada `.zip` y `.dmg` lleva además una atestación de procedencia de GitHub
+(`gh attestation verify <archivo> --repo <dueño>/iCloudy`) que prueba que salió de este flujo y de ese commit.
+
+Sin secretos, una etiqueta **falla** en lugar de publicar sin firmar. Para publicar sin firma a propósito, se lanza
+el flujo a mano sobre la etiqueta (Actions › Release › Run workflow › Use workflow from › Tags › `v0.9.0`) marcando
+`allow_unsigned`. Sale con «(sin firmar)» en el título, `-unsigned` en los nombres y un aviso al principio de las
+notas que explica cómo abrirla (botón derecho › Abrir) y cómo comprobar la suma.
 
 ### En local
 

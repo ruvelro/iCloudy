@@ -27,6 +27,8 @@ final class MemoryProvider: CloudSession, CloudProvider {
 
     func list(parent: String, onPage: (([CloudFile]) -> Void)?) async throws -> [CloudFile] {
         operations.append("list")
+        // A real provider answers later, and other work runs meanwhile.
+        if yieldsOnList { await Task.yield(); await Task.yield() }
         return items.filter { $0.value.parent == parent }.map { file($0.key, $0.value) }
     }
     func createFolder(name: String, parent: String) async throws -> String {
@@ -37,7 +39,14 @@ final class MemoryProvider: CloudSession, CloudProvider {
         return id
     }
     func contentRequest(for file: CloudFile, exportMime: String?) async throws -> URLRequest { throw CloudError.message("no") }
-    func rename(file: CloudFile, name: String) async throws { operations.append("rename"); items[file.id]?.name = name }
+    /// Makes the next renames fail, as a dropped connection or a 429 would.
+    var failRenames = false
+    var yieldsOnList = false
+    func rename(file: CloudFile, name: String) async throws {
+        operations.append("rename")
+        if failRenames { throw CloudError.message("sin conexión") }
+        items[file.id]?.name = name
+    }
     func move(file: CloudFile, to destination: String) async throws { operations.append("move"); items[file.id]?.parent = destination }
     func copy(file: CloudFile, to destination: String, accepted: ((URL) throws -> Void)?) async throws { throw CloudError.message("no") }
     func trash(file: CloudFile) async throws {
@@ -226,6 +235,47 @@ final class CryptomatorVaultTests: XCTestCase {
         XCTAssertFalse(storage.paths.contains { $0.hasSuffix("name.c9s") }, "Sin nombres largos, sin name.c9s")
         let childShort = try await client.list(parent: folderB.id).map(\.id)
         XCTAssertEqual(childShort, childBefore)
+    }
+
+    func testFoldersCreatedAtOnceNeverMakeTheSameStorageFolderTwice() async throws {
+        // 150 new directories share 1024 two-letter shards, so several of them need the same missing shard folder at
+        // the same time. The memory provider refuses a second folder of one name; Drive and Mega would keep both.
+        let storage = MemoryProvider()
+        let (client, _, _) = try await vault(in: storage)
+        storage.yieldsOnList = true
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<150 { group.addTask { @MainActor in _ = try await client.createFolder(name: "Carpeta \(index)", parent: "root") } }
+            try await group.waitForAll()
+        }
+        storage.yieldsOnList = false
+        let folders = storage.items.values.filter(\.folder)
+        XCTAssertEqual(Set(folders.map { $0.parent + "/" + $0.name }).count, folders.count, "No storage folder exists twice")
+        let listed = try await client.list(parent: "root")
+        XCTAssertEqual(listed.count, 150)
+    }
+
+    func testAMoveWhoseRenameFailsPutsTheFileBackWhereItCanBeRead() async throws {
+        // Moving re-encrypts the name for the new directory: a move and then a rename in the storage. Left half way,
+        // the file sat in the new directory under a name no client could decrypt.
+        let storage = MemoryProvider()
+        let (client, _, _) = try await vault(in: storage)
+        let a = try await client.createFolder(name: "A", parent: "root")
+        let b = try await client.createFolder(name: "B", parent: "root")
+        _ = try await upload(Data("contenido".utf8), as: "nota.txt", to: a, in: client)
+        let listed = try await client.list(parent: a)
+        let note = try XCTUnwrap(listed.first)
+        let before = storage.paths
+
+        storage.failRenames = true
+        do { try await client.move(file: note, to: b); XCTFail("The move must fail") } catch {}
+        storage.failRenames = false
+        XCTAssertEqual(storage.paths, before, "Nothing is left half moved in the storage")
+        let stillInA = try await client.list(parent: a), inB = try await client.list(parent: b)
+        XCTAssertEqual(stillInA.map(\.name), ["nota.txt"]); XCTAssertTrue(inB.isEmpty)
+        // And the same move, tried again, goes through.
+        try await client.move(file: try XCTUnwrap(stillInA.first), to: b)
+        let moved = try await client.list(parent: b)
+        XCTAssertEqual(moved.map(\.name), ["nota.txt"])
     }
 
     func testDeletingAFolderRemovesTheStorageOfEverythingBelowIt() async throws {

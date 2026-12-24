@@ -236,7 +236,7 @@ actor SSHTransport {
         var writer = SSHWriter()
         writer.byte(SSHMessage.kexInit)
         writer.raw(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
-        writer.nameList(SSHAlgorithms.kex + (initial ? [Self.strictKexClient] : [])); writer.nameList(SSHAlgorithms.hostKeys)
+        writer.nameList(SSHAlgorithms.kex + (initial ? [Self.strictKexClient] : [])); writer.nameList(hostKeyPreference)
         writer.nameList(SSHAlgorithms.ciphers); writer.nameList(SSHAlgorithms.ciphers)
         writer.nameList(SSHAlgorithms.macs); writer.nameList(SSHAlgorithms.macs)
         writer.nameList(SSHAlgorithms.compression); writer.nameList(SSHAlgorithms.compression)
@@ -244,6 +244,8 @@ actor SSHTransport {
         writer.bool(false); writer.uint32(0)
         return writer.data
     }
+    /// The pin, or on a rekey the key this connection already proved, decides which host key algorithm to ask for.
+    private var hostKeyPreference: [String] { SSHAlgorithms.hostKeys(preferring: hostKey ?? expectedHostKey) }
     private struct Negotiated { let kex, hostKey, cipherOut, cipherIn, macOut, macIn: String; let strict: Bool }
     private func negotiate(_ serverKexInit: Data) throws -> Negotiated {
         var reader = SSHReader(serverKexInit)
@@ -255,7 +257,7 @@ actor SSHTransport {
         guard let kexName = SSHAlgorithms.negotiate(SSHAlgorithms.kex, kex) else {
             throw CloudError.message(L("El servidor SSH no ofrece ningún intercambio de claves que iCloudy conozca (ofrece \(kex.joined(separator: ", ")))."))
         }
-        guard let hostKeyName = SSHAlgorithms.negotiate(SSHAlgorithms.hostKeys, hostKeys) else {
+        guard let hostKeyName = SSHAlgorithms.negotiate(hostKeyPreference, hostKeys) else {
             throw CloudError.message(L("El servidor SSH solo ofrece claves de servidor que iCloudy no admite (\(hostKeys.joined(separator: ", ")))."))
         }
         guard let out = SSHAlgorithms.negotiate(SSHAlgorithms.ciphers, ciphersIn), let inbound = SSHAlgorithms.negotiate(SSHAlgorithms.ciphers, ciphersOut) else {
@@ -301,7 +303,7 @@ actor SSHTransport {
         let hash = SSHKeyExchange.exchangeHash(clientVersion: Self.clientVersion, serverVersion: serverVersion,
                                                clientKexInit: ours, serverKexInit: theirs, hostKey: serverKey,
                                                clientPublic: ephemeral.publicBytes, serverPublic: serverPublic, sharedSecret: secret)
-        guard try SSHHostKey.verify(blob: serverKey, signature: signature, message: hash) else {
+        guard try SSHHostKey.verify(blob: serverKey, signature: signature, message: hash, algorithm: chosen.hostKey) else {
             throw CloudError.message(L("La firma del servidor SSH no es válida: la clave que presenta no es la que usó para firmar."))
         }
         // The key is checked before anything is sent under the new keys, and never accepted twice under two names.

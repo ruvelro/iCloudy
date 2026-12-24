@@ -62,15 +62,39 @@ extension MirrorManager {
                 scheduleSync(mirror.id, immediate: true)
             }
             if let every = mirror.options.verifyEvery, mirror.lastSync != nil, !verifying.contains(mirror.id),
-               (mirror.lastVerified ?? .distantPast).addingTimeInterval(every) <= now {
+               verificationDue(mirror, every: every) <= now {
                 verifying.insert(mirror.id)
                 let id = mirror.id
                 Task { [weak self] in
-                    _ = try? await self?.verify(id, now: now)
+                    do {
+                        _ = try await self?.verify(id, now: now)
+                        self?.verificationFailures[id] = nil
+                    } catch {
+                        // A pass that cannot run (account signed out, folder gone, the provider throttling) was due
+                        // all the same: without a date of its own it would stay due and start again every second.
+                        guard let self else { return }
+                        self.verificationFailures[id] = now
+                        if let index = self.mirrors.firstIndex(where: { $0.id == id }) {
+                            self.mirrors[index].lastVerification = L("No se pudo verificar: \(error.localizedDescription)")
+                            self.persist(id)
+                        }
+                        self.armSchedule()
+                    }
                     self?.verifying.remove(id)
                 }
             }
         }
+    }
+
+    /// How long a failed verification waits before the schedule tries it again: the period itself when it is short,
+    /// an hour at most otherwise, so a signed-out account is not asked every second nor left a whole week.
+    static let verificationRetry: TimeInterval = 3600
+    /// When a mirror's next verification falls due: a period after the last one that ran, or a while after the last
+    /// one that failed, whichever is later.
+    func verificationDue(_ mirror: FolderMirror, every: TimeInterval) -> Date {
+        let regular = (mirror.lastVerified ?? .distantPast).addingTimeInterval(every)
+        guard let failed = verificationFailures[mirror.id] else { return regular }
+        return max(regular, failed.addingTimeInterval(min(every, Self.verificationRetry)))
     }
 
     /// The earliest moment anything scheduled falls due, for the timer.
@@ -78,7 +102,7 @@ extension MirrorManager {
         var dates: [Date] = []
         for mirror in mirrors where !mirror.paused {
             if let schedule = mirror.options.schedule { dates.append(schedule.nextRun(after: mirror.scheduleBase, now: now)) }
-            if let every = mirror.options.verifyEvery, mirror.lastSync != nil { dates.append((mirror.lastVerified ?? .distantPast).addingTimeInterval(every)) }
+            if let every = mirror.options.verifyEvery, mirror.lastSync != nil { dates.append(verificationDue(mirror, every: every)) }
         }
         return dates.min()
     }

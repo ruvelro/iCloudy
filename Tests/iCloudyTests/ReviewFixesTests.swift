@@ -103,8 +103,10 @@ final class ReviewFixesTests: XCTestCase {
 
     func testWebDAVDoesNotRepeatACreateTheServerMayHaveApplied() async throws {
         var calls = 0
-        StubProtocol.handler = { _ in calls += 1; return (503, ["Retry-After": "0"], Data()) }
-        do { _ = try await client(.webdav, server: "https://nube.example.com/dav").createFolder(name: "Nueva", parent: "root"); XCTFail("Un 503 es un error") }
+        // A 500 may come after the folder was made. A 503 or a 429 says it was not, and is repeated
+        // (WebDAVProviderTests.testCreatingMovingAndCopyingAreRepeatedAfterARefusalOnly).
+        StubProtocol.handler = { _ in calls += 1; return (500, ["Retry-After": "0"], Data()) }
+        do { _ = try await client(.webdav, server: "https://nube.example.com/dav").createFolder(name: "Nueva", parent: "root"); XCTFail("Un 500 es un error") }
         catch {}
         XCTAssertEqual(calls, 1, "MKCOL no es idempotente")
         XCTAssertTrue(WebDAVProvider.webdavReads.contains("PROPFIND"))

@@ -31,6 +31,7 @@ struct SharingView: View {
     @State private var role = ShareRole.viewer
     @State private var problem: String?
     @State private var notice: String?
+    @State private var revoking: SharePermission?
 
     private var recipientPlaceholder: String {
         request.account.cloud == .webdav ? L("Usuario del servidor o correo") : L("Correo de la persona")
@@ -65,8 +66,10 @@ struct SharingView: View {
                         Spacer()
                         Text(label(for: permission)).font(.caption).foregroundStyle(.secondary)
                         if permission.canRevoke {
-                            Button { Task { await revoke(permission) } } label: { Image(systemName: "xmark.circle") }
+                            // Revoking takes effect at the provider at once, so it asks first.
+                            Button { revoking = permission } label: { Image(systemName: "xmark.circle") }
                                 .buttonStyle(.plain).help("Quitar el acceso").disabled(working)
+                                .accessibilityLabel(Text("Quitar el acceso a \(permission.name)"))
                         }
                     }.padding(.vertical, 2)
                 }
@@ -92,6 +95,14 @@ struct SharingView: View {
         }
         .padding(24).frame(width: 520)
         .task { await load() }
+        .confirmationDialog(revoking.map { L("¿Quitar el acceso a \($0.name)?") } ?? "",
+                            isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+                            titleVisibility: .visible, presenting: revoking) { permission in
+            Button("Quitar el acceso", role: .destructive) { Task { await revoke(permission) } }
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("El proveedor lo revoca al momento. Para devolverlo hay que volver a compartir.")
+        }
     }
 
     private var explanation: String {

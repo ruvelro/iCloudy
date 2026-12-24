@@ -71,6 +71,8 @@ final class RawSocket: @unchecked Sendable {
 
     /// Exactly `count` bytes, or an error: a protocol frame that arrives short is a broken connection, not data.
     func receive(exactly count: Int) async throws -> Data {
+        // A count worked out from what the other end sent: never trusted to be a count.
+        guard count >= 0 else { throw ConnectionClosed() }
         while true {
             let (head, closed): (Data?, Bool) = lock.withLock {
                 guard pending.count >= count else { return (nil, eof) }

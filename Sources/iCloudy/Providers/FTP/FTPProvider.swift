@@ -88,7 +88,16 @@ extension FTPProvider {
         try await ftpMove(file: file, toPath: FTPListing.join(try ftpPath(destination), file.name))
     }
     private func ftpMove(file: CloudFile, toPath: String) async throws {
-        try await ftp().rename(from: file.id, to: toPath)
+        let session = try await ftp()
+        // RNTO onto a name that is taken replaces it without a word on most servers (vsftpd, ProFTPD, Pure-FTPd), and
+        // FTP has no bin to take it back from. Renaming, moving and undoing either one all come through here.
+        if toPath != file.id {
+            let folder = CloudSession.dropboxParent(toPath)
+            if try await session.list(path: folder.isEmpty ? "/" : folder).contains(where: { $0.id == toPath }) {
+                throw CloudError.message(L("Ya existe un elemento con ese nombre en el destino."))
+            }
+        }
+        try await session.rename(from: file.id, to: toPath)
     }
     /// FTP deletes for good, and an empty directory is a precondition for RMD, so folders are emptied depth first.
     func ftpDelete(file: CloudFile) async throws {
@@ -135,9 +144,18 @@ extension FTPProvider {
         do { try await session.rename(from: temporary, to: path) }
         catch where replacing != nil {
             // Some servers (IIS among them) refuse RNTO onto an existing file. The old one goes only now, when the
-            // new one is complete; if the second rename fails too, the new content is still under the hidden name.
-            _ = try? await session.require("DELE " + path, "")
-            try await session.rename(from: temporary, to: path)
+            // new one is complete.
+            // It is set aside rather than deleted, and put back if the second rename fails as well: the file is never
+            // left without either version under its name.
+            let aside = FTPListing.partialName(for: path) + "-old"
+            try await session.rename(from: path, to: aside)
+            do { try await session.rename(from: temporary, to: path) }
+            catch {
+                _ = try? await session.rename(from: aside, to: path)
+                _ = try? await session.require("DELE " + temporary, "")
+                throw error
+            }
+            _ = try? await session.require("DELE " + aside, "")
         } catch {
             _ = try? await session.require("DELE " + temporary, "")
             throw error

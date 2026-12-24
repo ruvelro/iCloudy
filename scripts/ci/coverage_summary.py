@@ -1,8 +1,9 @@
 """Prints line coverage per folder of Sources/ from an LCOV file, worst first, and the total.
 
-    python3 scripts/ci/coverage_summary.py coverage.lcov
+    python3 scripts/ci/coverage_summary.py coverage.lcov [--minimum PERCENT]
 
-In GitHub Actions the same table is appended to the job summary ($GITHUB_STEP_SUMMARY).
+In GitHub Actions the same table is appended to the job summary ($GITHUB_STEP_SUMMARY). With --minimum it exits 1
+when the total is below PERCENT, so a change that drops tests, or adds a lot of untested code, fails CI.
 """
 import collections, os, sys
 
@@ -18,7 +19,7 @@ def folder(path):
     return "/".join(rest[:2]) if len(rest) > 2 else rest[0]
 
 
-def main(path):
+def main(path, minimum=None):
     found = collections.Counter(); hit = collections.Counter()
     current = None
     with open(path, encoding="utf-8") as lcov:
@@ -45,7 +46,20 @@ def main(path):
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write("### Line coverage\n\n" + text + "\n")
+    if minimum is not None:
+        if total < minimum:
+            print(f"Line coverage {total:.1f} % is below the minimum of {minimum:.1f} % (scripts/ci/coverage.sh).",
+                  file=sys.stderr)
+            return 1
+        print(f"Line coverage {total:.1f} % meets the minimum of {minimum:.1f} %.")
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "coverage.lcov")
+    args = sys.argv[1:]
+    floor = None
+    if "--minimum" in args:
+        index = args.index("--minimum")
+        floor = float(args[index + 1])
+        del args[index:index + 2]
+    sys.exit(main(args[0] if args else "coverage.lcov", floor))

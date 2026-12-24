@@ -17,11 +17,13 @@ usage: icloudy <command> [arguments]
   put <file> <account>:/<path>  queue an upload of file into the folder
   search <term> [account]       search every account (or one)
   open <account>:/<path>        show the place in iCloudy
-  jobs                          list the folder mirrors
-  jobs run <name>               sync a mirror now
+  jobs                          list the saved jobs and the folder mirrors
+  jobs run <name> [--yes]       run a saved job, or sync a mirror, now. A job that sends to the
+                                destination's trash what the source no longer has needs --yes
 
 An account is named by its id, its alias, its name or its e-mail, as iCloudy shows them.
-The token from `pair` is kept in ~/.config/icloudy/token (or taken from $ICLOUDY_TOKEN).
+The token from `pair` is kept in ~/.config/icloudy/token (or taken from $ICLOUDY_TOKEN). It never
+leaves this program: each request carries a one-time signature made with it instead.
 """
 
 struct Failure: Error, CustomStringConvertible { let description: String }
@@ -128,13 +130,18 @@ func deliver(_ url: URL) throws {
     guard open.terminationStatus == 0 else { throw Failure(description: "could not open iCloudy (is it installed?)") }
 }
 
-/// Sends `command` and returns the connection with the first message already read and checked.
+/// Sends `command` and returns the connection with the first message already read and checked. Every command but
+/// `pair` is signed with the token, which itself stays out of the link, and so out of `ps` and the system's logs.
 func request(_ command: String, _ arguments: [String], token: String?) throws -> (Connection, CLIMessage) {
     let listener = try Listener()
     let id = nonce()
-    try deliver(CLIRequest(command: command, arguments: arguments, port: listener.port, nonce: id, token: token).url)
+    var request = CLIRequest(command: command, arguments: arguments, port: listener.port, nonce: id)
+    if let token { request = request.signed(with: token) }
+    try deliver(request.url)
     // Long enough for a cold start and for macOS to ask about the Keychain.
-    guard let connection = listener.accept(timeout: 90) else { throw Failure(description: "iCloudy did not answer") }
+    guard let connection = listener.accept(timeout: 90) else {
+        throw Failure(description: "iCloudy did not answer (is it installed, and the same version as this program?)")
+    }
     guard case .message(let message) = try connection.frame(), message.nonce == id else { throw Failure(description: "unexpected answer") }
     guard message.ok else { throw Failure(description: message.error ?? "refused") }
     return (connection, message)
@@ -157,7 +164,12 @@ do {
         guard let token = message.token else { throw Failure(description: "no token received") }
         try saveToken(token)
         printLines(message)
-    case "accounts", "jobs":
+    case "jobs":
+        let names = rest.dropFirst().filter { $0 != "--yes" }
+        guard rest.isEmpty || (rest[0] == "run" && names.count == 1 && rest.count <= 3) else { fail("usage: icloudy jobs [run <name> [--yes]]", code: 2) }
+        guard let token = readToken() else { throw Failure(description: "not paired: run `icloudy pair` first") }
+        printLines(try request(command, rest, token: token).1)
+    case "accounts":
         guard let token = readToken() else { throw Failure(description: "not paired: run `icloudy pair` first") }
         printLines(try request(command, rest, token: token).1)
     case "ls", "open":

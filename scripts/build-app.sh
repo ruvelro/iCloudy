@@ -35,8 +35,14 @@ fi
 
 # `-emit-const-values` makes the compiler write the constant values the App Intents processor reads below. Without
 # that pass the bundle has no Metadata.appintents, and the Shortcuts app does not list the intents at all.
-swift build -c "$build_configuration" -Xswiftc -emit-const-values
-binary_dir="$(swift build -c "$build_configuration" --show-bin-path)"
+# A release bundle runs on both Apple silicon and Intel Macs: macOS 14 still supports Intel, and somebody who pays for
+# the app on one must not find it will not open. A debug bundle is built for this Mac only, which is much faster.
+# ICLOUDY_UNIVERSAL=0 or =1 overrides either default.
+universal="${ICLOUDY_UNIVERSAL:-$([[ "$build_configuration" == "release" ]] && echo 1 || echo 0)}"
+arch_flags=()
+if [[ "$universal" == "1" ]]; then arch_flags=(--arch arm64 --arch x86_64); fi
+swift build -c "$build_configuration" ${arch_flags[@]+"${arch_flags[@]}"} -Xswiftc -emit-const-values
+binary_dir="$(swift build -c "$build_configuration" ${arch_flags[@]+"${arch_flags[@]}"} --show-bin-path)"
 app_dir="$PWD/dist/iCloudy.app"
 if [[ "$build_configuration" == "debug" ]]; then
     app_dir="$PWD/dist/debug/iCloudy.app"
@@ -115,6 +121,9 @@ if [[ -n "${ICLOUDY_APP_GROUP:-}" ]]; then
     cp "$binary_dir/iCloudyFileProvider" "$appex_dir/Contents/MacOS/iCloudyFileProvider"
     cp Resources/FileProvider-Info.plist "$appex_dir/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${app_id}.FileProvider" "$appex_dir/Contents/Info.plist"
+    # An extension has to carry the version of the app that embeds it.
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${short_version}" \
+        -c "Set :CFBundleVersion ${build_number}" "$appex_dir/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :iCloudyAppGroup string ${ICLOUDY_APP_GROUP}" "$appex_dir/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :iCloudyAppGroup string ${ICLOUDY_APP_GROUP}" "$app_dir/Contents/Info.plist"
     appex_entitlements="$(mktemp)"

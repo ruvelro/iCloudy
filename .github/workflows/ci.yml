@@ -34,8 +34,8 @@ jobs:
         run: |
           python3 scripts/make-plurals.py
           git diff --exit-code Resources
-      - name: No new orphan keys in the English table
-        run: python3 scripts/check-localization.py --baseline scripts/localization-orphans.txt
+      - name: No new orphan or untranslated keys, and no specifier mismatches, in the English table
+        run: python3 scripts/check-localization.py --baseline scripts/localization-orphans.txt --missing-baseline scripts/localization-missing.txt
       - name: VERSION, CHANGELOG.md and README.md agree
         run: python3 scripts/release.py check
 
