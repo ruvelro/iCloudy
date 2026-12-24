@@ -136,6 +136,10 @@ final class SSHPacketCipher {
         // RFC 4253 allows 35 000 bytes; anything larger is either garbage or a hostile server, and would only be
         // allocated to be thrown away.
         guard length >= 5, length <= 256 * 1024 else { throw SSHReader.Malformed() }
+        // The head already read is part of the packet. A length that ends before the head does is not a short packet
+        // but a forged one (the length of an aes-ctr packet is read before its MAC is checked), and the count of
+        // bytes left to read would come out negative.
+        guard 4 + length >= kept.count else { throw SSHReader.Malformed() }
         return (length, kept)
     }
     /// Verifies and decrypts one packet given the head returned above, the rest of the packet and its trailer.

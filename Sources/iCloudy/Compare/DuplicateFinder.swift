@@ -12,6 +12,35 @@ struct DuplicateCandidate: Identifiable, Hashable {
     /// Relative to the searched folder.
     let path: String
     let hashesLocally: Bool
+    /// The app that keeps this file in step with a cloud (Dropbox, Google Drive, iCloud Drive…), when it lives in
+    /// that app's folder on this Mac; nil for any other file.
+    var syncedBy: String? {
+        guard hashesLocally, let path = entry.url?.path ?? entry.file?.id else { return nil }
+        return SyncClientFolders.client(ofPath: path)
+    }
+}
+
+/// The folders of this Mac that another app mirrors to a cloud. A file there and the same file in that cloud's
+/// account are one file seen twice: whichever is deleted, the other app deletes the other one too.
+enum SyncClientFolders {
+    private static let homeFolders: [(prefix: String, client: String)] = [
+        ("Dropbox", "Dropbox"), ("OneDrive", "OneDrive"), ("Google Drive", "Google Drive"), ("GoogleDrive", "Google Drive"),
+        ("pCloud Drive", "pCloud"), ("pCloudDrive", "pCloud"), ("MEGA", "MEGA"), ("Box", "Box"), ("Box Sync", "Box"),
+        ("Nextcloud", "Nextcloud"), ("ownCloud", "ownCloud"), ("Sync", "Sync.com"), ("Tresorit", "Tresorit"), ("Proton Drive", "Proton Drive"),
+    ]
+    /// By the shape of the path, not by asking for the home folder: inside the sandbox that is the app's container.
+    static func client(ofPath path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "Users" else { return nil }
+        if parts.count >= 5, parts[2] == "Library", parts[3] == "CloudStorage" {
+            // ~/Library/CloudStorage/Dropbox, GoogleDrive-ana@example.com, OneDrive-Personal…
+            let name = parts[4]
+            return homeFolders.first { name.hasPrefix($0.prefix) }?.client ?? String(name.split(separator: "-").first ?? Substring(name))
+        }
+        if parts.count >= 4, parts[2] == "Library", parts[3] == "Mobile Documents" { return "iCloud Drive" }
+        let folder = parts[2]
+        return homeFolders.first { folder == $0.prefix || folder.hasPrefix($0.prefix + " (") || folder.hasPrefix($0.prefix + " - ") || folder.hasPrefix($0.prefix + "-") }?.client
+    }
 }
 
 struct DuplicateGroup: Identifiable {
@@ -138,7 +167,7 @@ enum DuplicateGrouping {
     /// Possible duplicates are left for the person to decide.
     static func suggestedSelection(_ groups: [DuplicateGroup]) -> Set<String> {
         var selection: Set<String> = []
-        for group in groups where group.isConfirmed {
+        for group in groups where group.isConfirmed && !mayBeOneFileSeenTwice(group) {
             let keep = group.members.min { left, right in
                 let a = left.entry.modified ?? .distantFuture, b = right.entry.modified ?? .distantFuture
                 if a != b { return a < b }
@@ -150,12 +179,19 @@ enum DuplicateGrouping {
         return selection
     }
 
+    /// A copy in a folder another app syncs, together with a copy in a cloud account: they may well be the same file,
+    /// and then deleting either one deletes both. Nothing in such a group is marked for the person; marking by hand
+    /// still works, and the confirmation says what it means.
+    static func mayBeOneFileSeenTwice(_ group: DuplicateGroup) -> Bool {
+        group.members.contains { $0.syncedBy != nil } && group.members.contains { !$0.hashesLocally }
+    }
+
     /// The copies on this Mac's disk of files whose bytes a cloud also holds, for freeing space without touching the
     /// cloud. Only confirmed groups count, and only a remote account counts as the cloud: a volume account is a disk
     /// too, and keeping a file only there would not be keeping it in the cloud.
     static func macCopiesSelection(_ groups: [DuplicateGroup]) -> Set<String> {
         var selection: Set<String> = []
-        for group in groups where group.isConfirmed && group.members.contains(where: { !$0.hashesLocally }) {
+        for group in groups where group.isConfirmed && !mayBeOneFileSeenTwice(group) && group.members.contains(where: { !$0.hashesLocally }) {
             for member in group.members where member.entry.url != nil { selection.insert(member.id) }
         }
         return selection

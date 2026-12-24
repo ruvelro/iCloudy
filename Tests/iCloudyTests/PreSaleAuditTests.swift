@@ -1,4 +1,5 @@
 import XCTest
+import CommonCrypto
 @testable import iCloudy
 
 /// What the audit before the first signed build found, one test each.
@@ -105,5 +106,80 @@ final class PreSaleAuditTests: XCTestCase {
         XCTAssertEqual(try TwoWayPlanner.plan(local: [:], remote: ["f0.txt": file(0)], baseline: ["f0.txt": baseline["f0.txt"]!]).count, 1)
         XCTAssertThrowsError(try ExactMirrorPlanner.checkMassDeletion(4, of: 4, side: "x", allowed: false))
         XCTAssertNoThrow(try ExactMirrorPlanner.checkMassDeletion(4, of: 9, side: "x", allowed: false))
+    }
+
+    // MARK: - A forged SSH packet length
+
+    func testAnSSHPacketThatEndsBeforeItsOwnHeadIsRefused() throws {
+        let key = Data(repeating: 7, count: 16), iv = Data(repeating: 9, count: 16)
+        // The first block of the AES-CTR keystream is the counter block encrypted: enough to forge a head.
+        var keystream = Data(count: 16); var moved = 0
+        let status = keystream.withUnsafeMutableBytes { out in
+            key.withUnsafeBytes { k in iv.withUnsafeBytes { v in
+                CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionECBMode), k.baseAddress, 16, nil, v.baseAddress, 16, out.baseAddress, 16, &moved)
+            } }
+        }
+        XCTAssertEqual(status, Int32(kCCSuccess))
+        func head(length: UInt32) -> Data {
+            var plain = Data([UInt8(length >> 24), UInt8(length >> 16 & 0xff), UInt8(length >> 8 & 0xff), UInt8(length & 0xff)]) + Data(count: 12)
+            for index in plain.indices { plain[index] ^= keystream[index] }
+            return plain
+        }
+        func cipher() throws -> SSHPacketCipher { try .build(cipher: "aes128-ctr", mac: "hmac-sha2-256", key: key, iv: iv, macKey: Data(count: 32)) }
+        XCTAssertEqual(try cipher().headLength, 16)
+        // 5...11 passed the old check and left a negative number of bytes to read, which crashed the app.
+        for length: UInt32 in [5, 7, 11] {
+            XCTAssertThrowsError(try cipher().packetLength(head: head(length: length)), "length \(length)")
+        }
+        XCTAssertEqual(try cipher().packetLength(head: head(length: 12)).length, 12)
+        XCTAssertEqual(try cipher().packetLength(head: head(length: 28)).length, 28)
+    }
+
+    // MARK: - A synced folder and its cloud are one file
+
+    func testFoldersAnotherAppSyncsAreRecognisedByTheirPath() {
+        XCTAssertEqual(SyncClientFolders.client(ofPath: "/Users/ana/Dropbox/Fotos/a.jpg"), "Dropbox")
+        XCTAssertEqual(SyncClientFolders.client(ofPath: "/Users/ana/Library/CloudStorage/GoogleDrive-ana@example.com/Mi unidad/a.jpg"), "Google Drive")
+        XCTAssertEqual(SyncClientFolders.client(ofPath: "/Users/ana/Library/CloudStorage/OneDrive-Personal/a.jpg"), "OneDrive")
+        XCTAssertEqual(SyncClientFolders.client(ofPath: "/Users/ana/Library/Mobile Documents/com~apple~CloudDocs/a.jpg"), "iCloud Drive")
+        XCTAssertEqual(SyncClientFolders.client(ofPath: "/Users/ana/OneDrive - Empresa/a.jpg"), "OneDrive")
+        XCTAssertNil(SyncClientFolders.client(ofPath: "/Users/ana/Documents/Dropbox/a.jpg"))
+        XCTAssertNil(SyncClientFolders.client(ofPath: "/Users/ana/Boxeo/a.jpg"))
+        XCTAssertNil(SyncClientFolders.client(ofPath: "/Volumes/Disco/Dropbox/a.jpg"))
+    }
+
+    func testACopyInASyncedFolderIsNeverMarkedAgainstItsCloud() {
+        func local(_ path: String, root: Int) -> DuplicateCandidate {
+            DuplicateCandidate(id: "\(root)|" + path, rootIndex: root, entry: InventoryEntry(url: URL(fileURLWithPath: path), isFolder: false, size: 9, modified: nil),
+                               parent: nil, path: (path as NSString).lastPathComponent, hashesLocally: true)
+        }
+        let file = CloudFile(id: "id:a", name: "a.jpg", mime: "image/jpeg", size: 9, modified: nil, webURL: nil, isFolder: false,
+                             checksum: ContentHash(algorithm: .sha256, value: "aa"))
+        let cloud = DuplicateCandidate(id: "0|cloud", rootIndex: 0, entry: InventoryEntry(file: file), parent: nil, path: "a.jpg", hashesLocally: false)
+        let synced = local("/Users/ana/Dropbox/a.jpg", root: 1), plain = local("/Users/ana/Documents/a.jpg", root: 2)
+        let digests: [String: [ContentHash.Algorithm: String]] = [synced.id: [.sha256: "aa"], plain.id: [.sha256: "aa"]]
+
+        let risky = DuplicateGrouping.group([cloud, synced], digests: digests)
+        XCTAssertEqual(risky.groups.filter(\.isConfirmed).count, 1)
+        XCTAssertTrue(DuplicateGrouping.macCopiesSelection(risky.groups).isEmpty, "Deleting it would delete the cloud's copy too")
+        XCTAssertTrue(DuplicateGrouping.suggestedSelection(risky.groups).isEmpty)
+        // A copy outside any synced folder is still offered.
+        let safe = DuplicateGrouping.group([cloud, plain], digests: digests)
+        XCTAssertEqual(DuplicateGrouping.macCopiesSelection(safe.groups), [plain.id])
+    }
+
+    // MARK: - The update notice only points at the project's own releases
+
+    func testAFeedLinkOutsideTheProjectsReleasesIsRefused() {
+        func ok(_ text: String) -> Bool { UpdateChecker.isOwnRelease(URL(string: text)!) }
+        XCTAssertTrue(ok("https://github.com/ruvelro/iCloudy/releases/download/v1.0.0/iCloudy-1.0.0.dmg"))
+        XCTAssertTrue(ok("https://github.com/ruvelro/iCloudy/releases/tag/v1.0.0"))
+        for hostile in ["https://example.com/iCloudy.dmg", "https://github.com/otro/iCloudy/releases/download/v1/iCloudy.dmg",
+                        "https://github.com.evil.example/ruvelro/iCloudy/releases/x.dmg", "https://github.com@evil.example/ruvelro/iCloudy/releases/x.dmg",
+                        "https://github.com/ruvelro/iCloudy/releases/../../../otro/repo/releases/download/x.dmg",
+                        "https://github.com/ruvelro/iCloudy/releases/%2e%2e/%2e%2e/otro/x.dmg", "https://github.com/ruvelro/iCloudy/releasesX/x.dmg",
+                        "https://github.com:8443/ruvelro/iCloudy/releases/x.dmg"] {
+            XCTAssertFalse(ok(hostile), hostile)
+        }
     }
 }

@@ -377,12 +377,20 @@ final class CryptomatorProvider: CloudSession, CloudProvider {
     /// through both changes for the providers whose ids are paths.
     private func place(_ item: CloudFile, from current: String, into folder: String, named name: String, provider: any CloudProvider) async throws -> CloudFile {
         var item = item
+        let original = item
         if current != folder {
             try await provider.move(file: item, to: folder)
             item = try provider.identityChange(file: item, name: item.name, destination: folder).file(item)
         }
         if item.name != name {
-            try await provider.rename(file: item, name: name)
+            do { try await provider.rename(file: item, name: name) }
+            catch {
+                // Moved and not renamed, the item sits in the new directory under a name encrypted for the old one:
+                // no client can decrypt it, this one included, and to the person the file is gone. It goes back to
+                // where its name still means something before the error is reported.
+                if current != folder, (try? await provider.move(file: item, to: current)) != nil { item = original }
+                throw error
+            }
             item = try provider.identityChange(file: item, name: name, destination: nil).file(item)
         }
         return item

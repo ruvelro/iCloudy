@@ -12,7 +12,15 @@ struct ServerLoginView: View {
     @State private var server = ""
     @State private var username = ""
     @State private var password = ""
-    @State private var ftpSecurity = FTPSecurityChoice.plain
+    /// Encrypted unless the person says otherwise: the choice nobody makes must not be the one that sends the
+    /// password in the clear.
+    @State private var ftpSecurity = FTPSecurityChoice.explicitTLS
+    /// Ticked by hand to connect without encryption to a server outside the local network.
+    @State private var plainFTPAccepted = false
+    private var plainFTPLeavesTheNetwork: Bool {
+        guard cloud == .ftp, ftpSecurity == .plain, let host = URLComponents(string: address)?.host, !host.isEmpty else { return false }
+        return !LoginAddress.isLocalNetwork(host)
+    }
     /// The three ways an FTP server can be reached, and the scheme each one is stored under.
     enum FTPSecurityChoice: Hashable {
         case plain, explicitTLS, implicitTLS
@@ -157,6 +165,10 @@ struct ServerLoginView: View {
                 if ftpSecurity == .plain {
                     Label("Sin cifrar: usa esta opción solo en tu red local.", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
+                    if plainFTPLeavesTheNetwork {
+                        Toggle("Este servidor está fuera de mi red y no admite FTPS: acepto que la contraseña y los archivos viajen sin cifrar.", isOn: $plainFTPAccepted)
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
                 } else if ftpSecurity == .explicitTLS {
                     Text("La variante más común: la conexión empieza en claro y se cifra con AUTH TLS antes de enviar la contraseña.")
                         .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -235,13 +247,14 @@ struct ServerLoginView: View {
                         await model.connectServer(cloud: cloud, server: address, username: username, password: password,
                                                   flavor: preset?.flavor ?? (cloud == .webdav && nextcloud ? "nextcloud" : nil),
                                                   key: cloud == .sftp ? keyText.map { SFTPKeyMaterial(key: $0, passphrase: passphrase) } : nil,
-                                                  webdavAuth: cloud == .webdav ? webdavAuth : .basic)
+                                                  webdavAuth: cloud == .webdav ? webdavAuth : .basic, plainFTPOverInternet: plainFTPAccepted)
                         password = ""; passphrase = ""
                         if model.ui.connectionError == nil { dismiss() }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.ui.connecting || (needsServer && server.isEmpty) || (preset != nil && address.isEmpty) || (username.isEmpty && !usesToken) || (password.isEmpty && keyText == nil))
+                .disabled(model.ui.connecting || (needsServer && server.isEmpty) || (preset != nil && address.isEmpty) || (username.isEmpty && !usesToken) || (password.isEmpty && keyText == nil)
+                          || (plainFTPLeavesTheNetwork && !plainFTPAccepted))
                 }
             }
         }.padding(24).frame(width: 470)

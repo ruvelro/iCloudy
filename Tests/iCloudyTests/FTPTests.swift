@@ -444,6 +444,31 @@ final class FTPTests: XCTestCase {
         XCTAssertEqual(transfers.count, 3, "\(server.log())")
     }
 
+    func testRenamingOntoATakenNameIsRefusedBeforeTheServerOverwritesIt() async throws {
+        // RNTO replaces an existing file without a word on most servers, and FTP has no bin. This is also what undoing
+        // a rename comes through.
+        let listing = "type=file;size=3;modify=20260101120000; a.txt\r\ntype=file;size=9;modify=20260101120000; b.txt\r\n"
+        let server = try FakeFTPServer(files: [:], listings: ["/": listing])
+        let port = try await server.start()
+        defer { server.stop() }
+        let api = client(port: port)
+        try await hurry(api)
+        let file = CloudFile(id: "/a.txt", name: "a.txt", mime: "text/plain", size: 3, modified: nil, webURL: nil, isFolder: false)
+        do { try await api.rename(file: file, name: "b.txt"); XCTFail("Must be refused") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("Ya existe"), error.localizedDescription) }
+        XCTAssertFalse(server.log().contains { $0.hasPrefix("RNFR") || $0.hasPrefix("RNTO") }, "\(server.log())")
+        try await api.rename(file: file, name: "c.txt")
+        XCTAssertEqual(Array(server.log().suffix(2)), ["RNFR /a.txt", "RNTO /c.txt"])
+    }
+
+    func testPlainFTPToAServerOutsideTheLocalNetworkNeedsAnExplicitYes() async throws {
+        // Refused before any connection: no password is sent to find out.
+        do { _ = try await FTPAuthentication().signInFTP(server: "ftp://ftp.ejemplo.com", username: "ana", password: "secreta"); XCTFail("Must be refused") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("sin cifrar"), error.localizedDescription) }
+        do { _ = try await FTPAuthentication().signInFTP(server: "ftp.ejemplo.com", username: "ana", password: "secreta"); XCTFail("Must be refused") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("sin cifrar"), error.localizedDescription) }
+    }
+
     func testRenameIsOneExchangeThatNothingCanInterrupt() async throws {
         // The server forgets RNFR as soon as another command arrives. RNFR and RNTO used to be two operations on the
         // shared session, so a command started while RNFR was waiting for its reply ran between them and the RNTO was

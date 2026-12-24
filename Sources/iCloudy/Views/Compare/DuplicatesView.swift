@@ -194,6 +194,10 @@ struct DuplicatesView: View {
         if !permanent.isEmpty {
             text += "\n\n" + L("En \(permanent.joined(separator: ", ")) no hay papelera: lo que hayas marcado allí se borra de forma definitiva y nadie podrá deshacerlo.")
         }
+        let synced = center.syncedFolderDeletions
+        if !synced.isEmpty {
+            text += "\n\n" + L("Algunos archivos marcados están en una carpeta que \(synced.joined(separator: ", ")) sincroniza con su nube: al borrarlos aquí también se borran allí. Si la otra copia del grupo es ese mismo archivo en la nube, te quedarás sin ninguna.")
+        }
         return text
     }
 }

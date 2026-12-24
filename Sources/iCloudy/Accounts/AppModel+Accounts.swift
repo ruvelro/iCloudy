@@ -164,7 +164,7 @@ extension AppModel {
     /// Connects a server the user hosts: WebDAV or FTP. The password goes straight to the Keychain and never leaves
     /// this Mac except to that server.
     func connectServer(cloud: Cloud, server: String, username: String, password: String, flavor: String? = nil, key: SFTPKeyMaterial? = nil,
-                       webdavAuth: WebDAVAuth = .basic) async {
+                       webdavAuth: WebDAVAuth = .basic, plainFTPOverInternet: Bool = false) async {
         guard !ui.connecting else { return }
         ui.connectionError = nil; ui.connecting = true
         defer { ui.connecting = false }
@@ -173,7 +173,7 @@ extension AppModel {
             switch cloud {
             case .webdav: result = try await WebDAVAuthentication().signInWebDAV(server: server, username: username, password: password,
                                                                                     auth: webdavAuth, existing: accounts)
-            case .ftp: result = try await FTPAuthentication().signInFTP(server: server, username: username, password: password)
+            case .ftp: result = try await FTPAuthentication().signInFTP(server: server, username: username, password: password, allowPlaintextOverInternet: plainFTPOverInternet)
             case .sftp: result = try await SFTPAuthentication().signInSFTP(server: server, username: username, password: password, key: key)
             case .mega: result = try await MegaAuthentication().signInMega(email: username, password: password)
             default: throw CloudError.message(L("\(cloud.title) no se conecta con usuario y contraseña."))

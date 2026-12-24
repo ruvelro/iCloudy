@@ -113,6 +113,7 @@ enum UpdateCheckError: LocalizedError, Equatable {
     case http(Int)
     case invalidFeed
     case insecureLink
+    case foreignLink
 
     var errorDescription: String? {
         switch self {
@@ -120,6 +121,7 @@ enum UpdateCheckError: LocalizedError, Equatable {
         case .http(let status): return L("GitHub respondió con el código \(status) al pedir la última versión.")
         case .invalidFeed: return L("La ficha de la última versión no se ha podido leer.")
         case .insecureLink: return L("La ficha de la última versión trae un enlace sin cifrar, así que no se ofrece.")
+        case .foreignLink: return L("La ficha de la última versión trae un enlace que no es de la página de iCloudy en GitHub, así que no se ofrece.")
         }
     }
 }
@@ -256,6 +258,20 @@ final class UpdateChecker {
         // The links are opened in the browser as they come: anything but HTTPS could be swapped on the way.
         let links = [feed.releaseURL] + feed.assets.map(\.url)
         guard links.allSatisfy({ $0.scheme?.lowercased() == "https" }) else { throw UpdateCheckError.insecureLink }
+        // And only to the project's own releases. The feed is not signed and the checksum shown comes from the same
+        // file, so a link anywhere else would be the app itself sending its people to somebody's download.
+        guard links.allSatisfy(isOwnRelease) else { throw UpdateCheckError.foreignLink }
         return feed
+    }
+
+    /// Where the project publishes: the only place a link of the feed may point to.
+    static let releasesPath = "/ruvelro/iCloudy/releases"
+    static func isOwnRelease(_ url: URL) -> Bool {
+        guard url.host?.lowercased() == "github.com", url.user == nil, url.port == nil,
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return false }
+        // A path that climbs out with `..`, plain or encoded, is somebody else's repository by the time it is opened.
+        let lowered = path.lowercased()
+        guard !lowered.contains(".."), !lowered.contains("%2e"), !lowered.contains("%2f"), !lowered.contains("//") else { return false }
+        return path == releasesPath || path.hasPrefix(releasesPath + "/")
     }
 }

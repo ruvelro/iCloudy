@@ -5,6 +5,35 @@ en desarrollo: puede haber cambios que rompan cosas entre versiones menores, y a
 
 ## Sin publicar
 
+### Corregido: la auditoría previa a la primera versión firmada
+
+Lo que encontró la revisión del 24 de diciembre, cada cosa con su prueba (`PreSaleAuditTests` y las de FTP y
+Cryptomator):
+
+- **Un nombre de la nube ya no se convierte en una ruta del Mac.** La sincronización en ambos sentidos usaba el nombre
+  remoto tal cual: un archivo de Drive llamado `Informe 1/2.pdf` acababa como subcarpeta, y uno llamado `../../algo`
+  en una carpeta compartida podía escribir o mandar a la papelera fuera de la carpeta elegida. Esos elementos, y dos
+  de una misma carpeta con el mismo nombre, se dejan como están y el informe los cuenta; además, cada ruta local de
+  una pasada se comprueba contra la carpeta reflejada.
+- **Lo guardado en otra app y no subido ya no se pierde al salir.** Las copias de «Abrir con» vivían en la caché y la
+  sesión solo en memoria: cerrar iCloudy, un cuelgue o reiniciar el Mac borraban el trabajo sin aviso. Ahora las
+  sesiones se apuntan en disco, las copias están en Application Support, al salir se avisa y al volver a abrir lo
+  pendiente reaparece como «Cambiado, sin subir».
+- **Vaciar una carpeta pequeña también pregunta.** El freno de borrado masivo solo saltaba a partir de diez archivos:
+  un reflejo de ocho documentos cuya carpeta aparecía vacía (un volumen sin montar) se borraba entero de la nube.
+- **Un servidor SSH ya no puede cerrar la app** con una longitud de paquete falsa (cifrado `aes-ctr` sin ETM).
+- **FTP cifra por omisión.** El formulario propone FTPS explícito, y conectar sin cifrar a un servidor de fuera de la
+  red local exige marcarlo a propósito, como ya pasaba con `http://` en WebDAV, S3 y Azure.
+- **FTP no sobrescribe al renombrar, mover o deshacer:** el destino se comprueba antes, porque `RNTO` reemplaza en
+  silencio y FTP no tiene papelera. Al reemplazar en servidores que rechazan `RNTO` sobre un archivo existente, el
+  antiguo se aparta y se restaura si falla, en vez de borrarse antes.
+- **Duplicados: una carpeta que sincroniza otra app y su nube son el mismo archivo.** `~/Dropbox`, iCloud Drive o
+  `~/Library/CloudStorage` contra su propia cuenta ya no se marcan solos, y la confirmación avisa si se marcan a mano.
+- **Cryptomator: un movimiento que falla a medias se deshace**, en vez de dejar el archivo en el directorio nuevo con
+  un nombre que ningún cliente puede descifrar.
+- **El aviso de actualizaciones solo enlaza a las versiones del proyecto en GitHub**; un enlace a cualquier otro sitio
+  se rechaza.
+
 ### Corregido: formas de perder archivos al sincronizar
 
 Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:
