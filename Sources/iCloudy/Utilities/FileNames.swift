@@ -25,6 +25,12 @@ enum FileNames {
         let result = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "\0", with: "_")
         return result.isEmpty || result == "." || result == ".." ? "archivo" : result
     }
+    /// Whether a name from a cloud can be used as it is for one file or folder of this disk. `safe` rewrites a name
+    /// that cannot; a sync has to leave such an item alone instead, because a rewritten name would travel back up as
+    /// a second file.
+    static func isPathComponent(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
     static func available(in folder: URL, name: String) -> URL {
         let original = folder.appendingPathComponent(safe(name))
         var candidate = original

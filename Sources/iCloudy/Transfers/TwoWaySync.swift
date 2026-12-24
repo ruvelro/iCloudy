@@ -44,10 +44,13 @@ struct SyncReport: Codable, Equatable {
     var unresolved = 0
     /// Items left alone on both sides because their name differs from another's only in case.
     var caseClashes = 0
+    /// Cloud items left where they are because this Mac cannot hold them under their name: one with a slash in it,
+    /// `..`, or two items of one folder that share a name.
+    var unsafeNames = 0
     /// Bytes sent either way, for the history.
     var bytes: Int64 = 0
     init() {}
-    enum CodingKeys: String, CodingKey { case uploaded, downloaded, deletedRemote, deletedLocal, conflicts, unresolved, caseClashes, bytes }
+    enum CodingKeys: String, CodingKey { case uploaded, downloaded, deletedRemote, deletedLocal, conflicts, unresolved, caseClashes, unsafeNames, bytes }
     init(from decoder: Decoder) throws {
         // Every counter is optional, so a report written before one existed still reads.
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,9 +61,10 @@ struct SyncReport: Codable, Equatable {
         conflicts = try values.decodeIfPresent(Int.self, forKey: .conflicts) ?? 0
         unresolved = try values.decodeIfPresent(Int.self, forKey: .unresolved) ?? 0
         caseClashes = try values.decodeIfPresent(Int.self, forKey: .caseClashes) ?? 0
+        unsafeNames = try values.decodeIfPresent(Int.self, forKey: .unsafeNames) ?? 0
         bytes = try values.decodeIfPresent(Int64.self, forKey: .bytes) ?? 0
     }
-    var isEmpty: Bool { uploaded + downloaded + deletedRemote + deletedLocal + conflicts + unresolved + caseClashes == 0 }
+    var isEmpty: Bool { uploaded + downloaded + deletedRemote + deletedLocal + conflicts + unresolved + caseClashes + unsafeNames == 0 }
     var summary: String {
         var parts: [String] = []
         if uploaded > 0 { parts.append(L("\(uploaded) subidos")) }
@@ -70,6 +74,7 @@ struct SyncReport: Codable, Equatable {
         if conflicts > 0 { parts.append(L("\(conflicts) conflictos")) }
         if unresolved > 0 { parts.append(L("\(unresolved) conflictos esperan tu decisión")) }
         if caseClashes > 0 { parts.append(L("\(caseClashes) elementos sin sincronizar por mayúsculas")) }
+        if unsafeNames > 0 { parts.append(L("\(unsafeNames) elementos de la nube sin sincronizar por su nombre")) }
         return parts.isEmpty ? L("sin cambios") : parts.joined(separator: ", ")
     }
 }
@@ -90,6 +95,12 @@ struct SyncPaused: Error {}
 /// Pure planning. Given both trees and the baseline, decides what has to happen to make them agree again.
 enum TwoWayPlanner {
     static let massDeletionMinimum = 10
+    /// Whether deleting `deletions` of the `total` files of one side is a sweep to stop and ask about: most of a
+    /// folder of some size, or every file of a folder of any size. The second is what an empty mount point, a folder
+    /// recreated by hand or iCloud not yet downloaded look like from here, and a small folder is no less lost.
+    static func isMassDeletion(_ deletions: Int, of total: Int) -> Bool {
+        (deletions >= massDeletionMinimum && deletions * 2 > total) || (deletions >= 2 && deletions >= total)
+    }
 
     /// Excluded paths are taken out of all three inputs before anything is decided, so they are never transferred,
     /// deleted or reported as conflicts. Their baseline entries are not forgotten either: a rule added after a file
@@ -98,11 +109,13 @@ enum TwoWayPlanner {
     /// limit on one side is neither sent nor deleted on the other. `now` is what ages are measured against.
     static func plan(local fullLocal: [String: FileStamp], remote fullRemote: [String: CloudFile], baseline fullBaseline: [String: SyncEntry],
                      allowMassDeletion: Bool = false, exclusions: SyncExclusionMatcher = .none, now: Date = Date(),
-                     contents: ContentComparison.Result = .init()) throws -> [SyncAction] {
+                     contents: ContentComparison.Result = .init(), blocked: Set<String> = []) throws -> [SyncAction] {
         let filtered = filteredFiles(local: fullLocal, remote: fullRemote, exclusions: exclusions, now: now)
         // Names that differ only in case are left alone, like excluded ones: on the Mac's disk they are one file, so
         // carrying either over would overwrite the other and the next run would delete what it no longer sees.
-        let collisions = caseCollisions(local: fullLocal, remote: fullRemote)
+        // `blocked` is what the remote listing could not tell apart (two items of one folder with one name): the same
+        // treatment, for the same reason.
+        let collisions = caseCollisions(local: fullLocal, remote: fullRemote).union(blocked)
         let collides = { (path: String) in !collisions.isEmpty && isUnder(path, any: collisions) }
         let excludedLocal = fullLocal.filter { exclusions.excludes($0.key, isFolder: $0.value.size == -1) || filtered.contains($0.key) || collides($0.key) }
         let excludedRemote = fullRemote.filter { exclusions.excludes($0.key, isFolder: $0.value.isFolder) || filtered.contains($0.key) || collides($0.key) }
@@ -180,8 +193,8 @@ enum TwoWayPlanner {
         let remoteDeletions = deletes.filter { if case .deleteRemote = $0 { return true } else { return false } }
             .reduce(0) { $0 + filesBelow($1.path, in: remote) }
         if !allowMassDeletion {
-            if localDeletions >= massDeletionMinimum, localDeletions * 2 > localFiles { throw MassDeletionRefused(count: localDeletions, side: L("la carpeta del Mac")) }
-            if remoteDeletions >= massDeletionMinimum, remoteDeletions * 2 > remoteFiles { throw MassDeletionRefused(count: remoteDeletions, side: L("la nube")) }
+            if isMassDeletion(localDeletions, of: localFiles) { throw MassDeletionRefused(count: localDeletions, side: L("la carpeta del Mac")) }
+            if isMassDeletion(remoteDeletions, of: remoteFiles) { throw MassDeletionRefused(count: remoteDeletions, side: L("la nube")) }
         }
         return creates + transfers + deletes
     }
@@ -260,22 +273,49 @@ final class TwoWaySyncEngine {
         self.api = api; self.localRoot = localRoot; self.remoteRoot = remoteRoot; self.baseline = baseline
     }
 
+    /// Paths the last `remoteSnapshot()` found twice in one cloud folder. A path is all this sync knows an item by, so
+    /// neither copy can be told from the other: the planner leaves them, and everything below them, alone.
+    private(set) var ambiguousRemote: Set<String> = []
+    /// How many cloud items the last `remoteSnapshot()` left out because their name cannot be a file name here.
+    private(set) var unsafeRemoteNames = 0
+
     /// Relative path → item for the whole remote tree, plus the id of every remote folder by path.
     func remoteSnapshot() async throws -> (files: [String: CloudFile], folders: [String: String]) {
         var files: [String: CloudFile] = [:]
         var folders: [String: String] = ["": remoteRoot]
         var queue: [(id: String, path: String)] = [(remoteRoot, "")]
+        var ambiguous: Set<String> = [], unsafe = 0
         while !queue.isEmpty {
             let (id, prefix) = queue.removeFirst()
             try Task.checkCancellation()
             for item in try await api.list(parent: id) {
+                // The name comes from the cloud and becomes a path on this disk. Drive allows a slash in a name, and a
+                // hostile server can send `../..`: neither is a file of this folder, so neither is synced.
+                guard FileNames.isPathComponent(item.name) else { unsafe += 1; continue }
                 let path = prefix.isEmpty ? item.name : prefix + "/" + item.name
+                if files[path] != nil {
+                    ambiguous.insert(path); folders[path] = nil
+                    queue.removeAll { $0.path == path }
+                    continue
+                }
                 files[path] = item
                 // An excluded folder is listed so the planner knows it is there, but nobody needs what is inside.
                 if item.isFolder, !exclusions.excludes(path, isFolder: true) { folders[path] = item.id; queue.append((item.id, path)) }
             }
         }
+        ambiguousRemote = ambiguous; unsafeRemoteNames = unsafe
         return (files, folders)
+    }
+
+    /// Where `path` of the plan lives on this disk. Refuses anything that would land outside the mirrored folder,
+    /// whatever let such a path through: nothing a sync does is worth writing or trashing somewhere else.
+    private func localURL(_ path: String) throws -> URL {
+        let url = localRoot.appendingPathComponent(path).standardizedFileURL
+        let root = localRoot.standardizedFileURL.path
+        guard url.path.hasPrefix(root.hasSuffix("/") ? root : root + "/"), path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ FileNames.isPathComponent(String($0)) }) else {
+            throw CloudError.message(L("«\(path)» queda fuera de la carpeta sincronizada y no se ha tocado."))
+        }
+        return url
     }
 
     /// Both trees as the planner sees them. `run()` and `preview()` both start here, so a dry run is the real plan.
@@ -293,10 +333,10 @@ final class TwoWaySyncEngine {
         let contents = try await compareContents(local: local, remote: remote)
         var refused: String?
         let actions: [SyncAction]
-        do { actions = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents) }
+        do { actions = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents, blocked: ambiguousRemote) }
         catch let error as MassDeletionRefused {
             refused = error.localizedDescription
-            actions = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: true, exclusions: exclusions, contents: contents)
+            actions = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: true, exclusions: exclusions, contents: contents, blocked: ambiguousRemote)
         }
         return .twoWay(actions: actions, local: local, excluded: TwoWayPlanner.excludedItems(local: local, remote: remote, exclusions: exclusions), massDeletion: refused)
     }
@@ -306,9 +346,10 @@ final class TwoWaySyncEngine {
         resolvedConflicts = []; unresolvedConflicts = []
         var (local, remote, folders) = try await snapshot()
         let contents = try await compareContents(local: local, remote: remote)
-        let plan = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents)
+        let plan = try TwoWayPlanner.plan(local: local, remote: remote, baseline: baseline, allowMassDeletion: allowMassDeletion, exclusions: exclusions, contents: contents, blocked: ambiguousRemote)
         lastPlan = plan
         report.caseClashes = TwoWayPlanner.caseCollisions(local: local, remote: remote).count
+        report.unsafeNames = unsafeRemoteNames + ambiguousRemote.count
         var touchedRemote: Set<String> = []
         var stopped = false
         for action in plan {
@@ -323,12 +364,12 @@ final class TwoWaySyncEngine {
                 folders[path] = id
                 baseline[path] = SyncEntry(local: FileStamp(size: -1, modified: Date(timeIntervalSince1970: 0)), remoteID: id, isFolder: true)
             case .createLocalFolder(let path):
-                let folder = localRoot.appendingPathComponent(path)
+                let folder = try localURL(path)
                 try await blockingIO { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
                 baseline[path] = SyncEntry(local: FileStamp(size: -1, modified: Date(timeIntervalSince1970: 0)), remoteID: folders[path] ?? remote[path]?.id, isFolder: true)
             case .upload(let path, let replacing):
                 let parent = try remoteParent(of: path, folders: folders)
-                let source = localRoot.appendingPathComponent(path)
+                let source = try localURL(path)
                 let receipt = try await api.resumableUpload(local: source, parent: parent, name: name(of: path), replacing: replacing, checkpoint: nil, save: { _ in }, progress: { _, _ in })
                 baseline[path] = SyncEntry(local: local[path], remoteID: receipt.remoteID, remoteSize: local[path]?.size, remoteModified: nil, isFolder: false)
                 touchedRemote.insert(path); report.uploaded += 1; report.bytes += local[path]?.size ?? 0
@@ -343,7 +384,7 @@ final class TwoWaySyncEngine {
                 try await api.trash(file: file)
                 forgetBelow(path); report.deletedRemote += 1
             case .deleteLocal(let path):
-                try await trashIfPresent(localRoot.appendingPathComponent(path))
+                try await trashIfPresent(try localURL(path))
                 forgetBelow(path); report.deletedLocal += 1
             case .conflict(let path, let file):
                 switch Self.resolution(of: decisions[path] ?? conflictPolicy, local: local[path], remote: file) {
@@ -353,7 +394,7 @@ final class TwoWaySyncEngine {
                     continue
                 case .local:
                     let parent = try remoteParent(of: path, folders: folders)
-                    let receipt = try await api.resumableUpload(local: localRoot.appendingPathComponent(path), parent: parent, name: name(of: path), replacing: file.id, checkpoint: nil, save: { _ in }, progress: { _, _ in })
+                    let receipt = try await api.resumableUpload(local: try localURL(path), parent: parent, name: name(of: path), replacing: file.id, checkpoint: nil, save: { _ in }, progress: { _, _ in })
                     baseline[path] = SyncEntry(local: local[path], remoteID: receipt.remoteID, remoteSize: local[path]?.size, remoteModified: nil, isFolder: false)
                     touchedRemote.insert(path); report.conflicts += 1; report.bytes += local[path]?.size ?? 0
                     resolvedConflicts.insert(path)
@@ -361,7 +402,7 @@ final class TwoWaySyncEngine {
                     continue
                 case .remote:
                     // The Mac's version goes to the Trash rather than being overwritten where nobody can get it back.
-                    try await trashIfPresent(localRoot.appendingPathComponent(path))
+                    try await trashIfPresent(try localURL(path))
                     try await download(file, to: path)
                     report.conflicts += 1; report.bytes += file.size ?? 0
                     resolvedConflicts.insert(path)
@@ -371,13 +412,13 @@ final class TwoWaySyncEngine {
                 }
                 // Both copies survive: the local one under a name that says where it came from, the remote one in
                 // its place. The renamed copy goes up too, so both sides end with both versions.
-                let original = localRoot.appendingPathComponent(path)
+                let original = try localURL(path)
                 let copyPath = Self.conflictName(for: path, host: try await blockingIO { ComputerName.current })
-                let renamed = localRoot.appendingPathComponent(copyPath)
+                let renamed = try localURL(copyPath)
                 try await blockingIO { try FileManager.default.moveItem(at: original, to: renamed) }
                 try await download(file, to: path)
                 let parent = try remoteParent(of: copyPath, folders: folders)
-                let copy = localRoot.appendingPathComponent(copyPath)
+                let copy = try localURL(copyPath)
                 let receipt = try await api.resumableUpload(local: copy, parent: parent, name: name(of: copyPath), replacing: nil, checkpoint: nil, save: { _ in }, progress: { _, _ in })
                 baseline[copyPath] = SyncEntry(local: try Self.stamp(of: copy), remoteID: receipt.remoteID, remoteSize: local[path]?.size, remoteModified: nil, isFolder: false)
                 touchedRemote.insert(copyPath); report.conflicts += 1
@@ -410,7 +451,7 @@ final class TwoWaySyncEngine {
     /// and the result is false.
     @discardableResult
     private func download(_ file: CloudFile, to path: String, expecting: FileStamp?? = .none) async throws -> Bool {
-        let target = localRoot.appendingPathComponent(path)
+        let target = try localURL(path)
         try await blockingIO { try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true) }
         let temporary = target.deletingLastPathComponent().appendingPathComponent(".icloudy-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }

@@ -38,7 +38,7 @@ enum ExactMirrorPlanner {
 
     /// The brake two-way syncs already had, for one side: deleting most of what is there stops and asks.
     static func checkMassDeletion(_ deletions: Int, of total: Int, side: String, allowed: Bool) throws {
-        guard !allowed, deletions >= TwoWayPlanner.massDeletionMinimum, deletions * 2 > total else { return }
+        guard !allowed, TwoWayPlanner.isMassDeletion(deletions, of: total) else { return }
         throw MassDeletionRefused(count: deletions, side: side)
     }
 }
