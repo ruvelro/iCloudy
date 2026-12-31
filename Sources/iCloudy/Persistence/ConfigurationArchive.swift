@@ -178,7 +178,8 @@ extension ConfigurationArchive {
     static let settingKeys: [String] = [
         Prefs.menuBar, Prefs.previewFollowsSelection, Prefs.previewConsentMB, Prefs.listingCache, Prefs.historyLimit,
         Prefs.storageStyle, Prefs.transferPlan, Prefs.thumbnails, Prefs.notifyTransfers, Prefs.dockIcon,
-        Prefs.automaticUpdateChecks, Prefs.transferConcurrency, Prefs.transferPerAccount,
+        Prefs.automaticUpdateChecks, Prefs.transferConcurrency, Prefs.transferPerAccount, Prefs.transferFilesPerJob,
+        Prefs.linkAudit, Prefs.linkAuditOpen,
         Prefs.uploadLimitEnabled, Prefs.uploadLimitValue, Prefs.uploadLimitUnit,
         Prefs.downloadLimitEnabled, Prefs.downloadLimitValue, Prefs.downloadLimitUnit,
         Prefs.transferWindowEnabled, Prefs.transferWindowStart, Prefs.transferWindowEnd, Prefs.pauseOnCostlyNetwork,

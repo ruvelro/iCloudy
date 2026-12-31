@@ -190,6 +190,7 @@ struct CryptomatorSettings: View {
 
     var body: some View {
         Form {
+            LinkAuditSettings(model: model)
             Section {
                 Picker("Bloquear las bóvedas sin uso tras", selection: $idleMinutes) {
                     Text("5 minutos").tag(5)

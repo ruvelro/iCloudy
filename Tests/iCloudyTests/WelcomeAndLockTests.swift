@@ -133,6 +133,35 @@ final class AppLockTests: XCTestCase {
         XCTAssertFalse(lock.enabled)
     }
 
+    func testTurningItOffIsBehindTheCheckToo() async {
+        let lock = await makeLock()
+        auth.outcomes = [.failed("no"), .cancelled]
+        let refused = await lock.turnOff()
+        XCTAssertEqual(refused, .failed("no"))
+        XCTAssertTrue(lock.enabled, "Whoever the lock is meant to stop cannot switch it off")
+        await lock.turnOff()
+        XCTAssertTrue(lock.enabled)
+        await lock.turnOff()
+        XCTAssertFalse(lock.enabled)
+    }
+
+    func testARememberedVaultPassphraseWaitsForTheOwner() async {
+        let lock = await makeLock()
+        XCTAssertTrue(lock.protectsVaults, "On unless turned off")
+        auth.outcomes = [.failed("no")]
+        let denied = await lock.confirmOwner(for: "abrir la bóveda")
+        XCTAssertEqual(denied, .failed("no"))
+        // Nothing is asked with the option off, nor with the lock off: the next answer would have been a refusal.
+        auth.outcomes = [.failed("no")]
+        lock.protectsVaults = false
+        let free = await lock.confirmOwner(for: "abrir la bóveda")
+        XCTAssertEqual(free, .success)
+        lock.protectsVaults = true; lock.disable()
+        let off = await lock.confirmOwner(for: "abrir la bóveda")
+        XCTAssertEqual(off, .success)
+        XCTAssertEqual(auth.outcomes, [.failed("no")])
+    }
+
     func testWithoutLocalAuthenticationItCannotBeTurnedOn() async {
         auth.unavailable = "Sin Touch ID ni contraseña"
         let lock = await makeLock(enabled: false)

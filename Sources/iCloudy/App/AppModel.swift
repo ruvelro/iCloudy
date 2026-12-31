@@ -72,6 +72,11 @@ final class AppModel {
     let columnListings = ColumnListings()
     /// Files open in other apps from private copies, and their way back to the cloud.
     let editor = ExternalEditor()
+    /// Compressing after a download, extracting a downloaded archive, discarding one that was made to be uploaded.
+    let archives = ArchiveSteps()
+    @ObservationIgnored var moveSubscription: AnyCancellable?
+    /// The daily look over every account's public links.
+    let linkAuditor = LinkAuditor()
     /// The last folders visited, in any tab.
     let recents = RecentLocationsStore()
     /// How the lists are drawn: their columns, for every tab alike.
@@ -190,6 +195,7 @@ final class AppModel {
             self?.history.record(transfer); self?.mirrors.handleFinished(transfer)
             self?.notifier.finished(transfer)
             self?.finishPaneMove(transfer)
+            self?.archives.handleFinished(transfer)
             self?.editingTransferFinished(transfer)
         }
         thumbnails.client = { [weak self] account in
@@ -256,6 +262,16 @@ final class AppModel {
         }
         startOffline()
         Self.shared = self
+        archives.queue = queue
+        archives.report = { [weak self] message, isError in if isError { self?.error = message } else { self?.info = message } }
+        archives.reveal = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+        // Moves and archive steps whose transfer finished in a run that ended before they did.
+        moveSubscription = accountsLoaded.first().sink { [weak self] _ in self?.finishInterruptedMoves(); self?.archives.resumeInterrupted() }
+        linkAuditor.accounts = { [weak self] in self?.accounts ?? [] }
+        linkAuditor.client = { [weak self] account in
+            guard let self else { throw CancellationError() }
+            return try self.client(account)
+        }
     }
 
     // MARK: - System integration

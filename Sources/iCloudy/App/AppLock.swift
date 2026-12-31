@@ -68,6 +68,7 @@ final class AppLock {
     static let enabledKey = "appLock.enabled"
     static let idleKey = "appLock.idleMinutes"
     static let screenLockKey = "appLock.onScreenLock"
+    static let vaultsKey = "appLock.vaults"
 
     enum SystemEvent: Equatable { case sleep, screensSlept, screenLocked, sessionResigned }
 
@@ -81,6 +82,8 @@ final class AppLock {
     private(set) var enabled: Bool
     var idleMinutes: Int { didSet { Prefs.defaults.set(idleMinutes, forKey: Self.idleKey) } }
     var lockOnScreenLock: Bool { didSet { Prefs.defaults.set(lockOnScreenLock, forKey: Self.screenLockKey) } }
+    /// Whether a vault's remembered passphrase is only used after the same check.
+    var protectsVaults: Bool { didSet { Prefs.defaults.set(protectsVaults, forKey: Self.vaultsKey) } }
 
     @ObservationIgnored var authenticator: any AppLockAuthenticating
     @ObservationIgnored var now: () -> Date
@@ -98,6 +101,7 @@ final class AppLock {
         enabled = Prefs.bool(Self.enabledKey, default: false)
         idleMinutes = max(0, Prefs.defaults.integer(forKey: Self.idleKey))
         lockOnScreenLock = Prefs.bool(Self.screenLockKey, default: true)
+        protectsVaults = Prefs.bool(Self.vaultsKey, default: true)
     }
 
     /// Nil when the lock can be offered; otherwise why the setting is disabled.
@@ -114,6 +118,22 @@ final class AppLock {
 
     /// Only reachable from Configuración, which is not on screen while locked.
     func disable() { setEnabled(false); isLocked = false }
+
+    /// What the setting does: turning the lock off is behind the check too, so the person it is meant to stop cannot
+    /// simply switch it off. A Mac that can no longer make the check is not left with a lock nobody can remove.
+    @discardableResult
+    func turnOff() async -> AppLockOutcome {
+        guard enabled, unavailableReason == nil else { disable(); return .success }
+        let outcome = await authenticator.authenticate(reason: L("desactivar el bloqueo de iCloudy"))
+        if outcome == .success { disable() }
+        return outcome
+    }
+
+    /// Before a vault is opened with the passphrase kept in the Keychain. Success when no check is asked for.
+    func confirmOwner(for reason: String) async -> AppLockOutcome {
+        guard enabled, protectsVaults else { return .success }
+        return await authenticator.authenticate(reason: reason)
+    }
 
     private func setEnabled(_ value: Bool) {
         enabled = value

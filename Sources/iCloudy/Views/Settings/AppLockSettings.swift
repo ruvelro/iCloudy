@@ -12,11 +12,11 @@ struct AppLockSettings: View {
             Section {
                 Toggle("Bloquear iCloudy", isOn: Binding(get: { lock.enabled }, set: { on in
                     problem = nil
-                    guard on else { lock.disable(); return }
                     working = true
                     Task {
-                        // Turning it on asks once, so nobody locks iCloudy with a check they cannot pass.
-                        if case .failed(let message) = await lock.enable() { problem = message }
+                        // Turning it on asks once, so nobody locks iCloudy with a check they cannot pass; turning it
+                        // off asks as well, so it takes the owner to remove it.
+                        if case .failed(let message) = await (on ? lock.enable() : lock.turnOff()) { problem = message }
                         working = false
                     }
                 }))
@@ -37,6 +37,7 @@ struct AppLockSettings: View {
                     }
                 }
                 Toggle("Al bloquear la pantalla o dormir el Mac", isOn: $lock.lockOnScreenLock)
+                Toggle("Pedirlo también antes de usar la contraseña guardada de una bóveda", isOn: $lock.protectsVaults)
             }.disabled(!lock.enabled)
             Section {
                 Text("Es un bloqueo de la interfaz: los archivos descargados, las copias sin conexión y las credenciales del Llavero no se cifran de nuevo, y la extensión del Finder sigue funcionando. iCloudy no ve ni guarda la contraseña del Mac: la comprueba macOS.")

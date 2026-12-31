@@ -135,10 +135,12 @@ struct iCloudyApp: App {
                 // ⇧⌘N is the Finder's New Folder now; adding an account moves to ⌥⌘N.
                 Button("Añadir cuenta…") { model.ui.showConnect = true }.keyboardShortcut("n", modifiers: [.command, .option])
                 Button("Subir archivos…") { Task { await model.pickUpload() } }.disabled(!model.canWrite)
+                Button("Subir comprimido en ZIP…") { Task { await model.pickCompressedUpload() } }.disabled(!model.canWrite)
                 Button("Subir el portapapeles") { model.uploadFromPasteboard() }.disabled(!model.canWrite)
                 Button("Buscar en todas las nubes") { model.preview.close(); model.ui.showGlobalSearch = true }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("Comparar carpetas…") { model.openComparator() }.disabled(model.accounts.isEmpty)
                 Button("Buscar duplicados…") { model.openDuplicateFinder() }.disabled(model.accounts.isEmpty)
+                Button("Analizar espacio…") { model.openUsage() }.disabled(model.accounts.isEmpty)
               }.disabled(model.appLock.isLocked)
             }
             CommandGroup(after: .toolbar) {

@@ -42,6 +42,13 @@ extension AppModel {
         let request = CryptomatorVaults.Request(base: account, folder: folder, tab: workspace.current.id)
         guard let remembered = cryptomator.rememberedPassphrase(base: account.id, folder: folder.id) else { cryptomator.unlocking = request; return }
         Task {
+            // A remembered passphrase opens the vault for whoever is at the Mac. With the lock on, that person is
+            // asked to prove who they are first; a refusal opens nothing, not even the sheet to type it.
+            switch await appLock.confirmOwner(for: L("abrir la bóveda «\(folder.name)»")) {
+            case .success: break
+            case .failed(let message): self.error = message; return
+            case .cancelled: return
+            }
             do { try await unlockVault(request, passphrase: remembered, remember: false) }
             catch {
                 // A remembered passphrase that no longer opens the vault is forgotten; any other failure keeps it.
