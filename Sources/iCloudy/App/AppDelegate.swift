@@ -19,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @MainActor @objc func handleGetURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue, let url = URL(string: text) else { return }
-        ColdStart.deliver { model in Task { await model.handle(url) } }
+        // `handle` answers a locked app itself, so a command-line request hears why instead of waiting.
+        ColdStart.deliver(evenWhenLocked: true) { model in Task { await model.handle(url) } }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -42,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = L("Hay cambios sin subir")
-            let names = unsaved.prefix(5).map { "«\($0.remoteName)»" }.joined(separator: ", ")
+            // While iCloudy is locked nothing outside its window names a file, this alert included.
+            let names = current?.appLock.isLocked == true ? "«…»" : unsaved.prefix(5).map { "«\($0.remoteName)»" }.joined(separator: ", ")
             alert.informativeText = L("Guardaste cambios en \(names) que todavía no están en la nube. Si sales ahora, iCloudy conserva las copias y te las ofrecerá para subir la próxima vez que lo abras.")
             alert.addButton(withTitle: L("Continuar en iCloudy"))
             alert.addButton(withTitle: L("Salir"))

@@ -20,6 +20,11 @@ final class CloudPairEngine {
     private(set) var unresolvedConflicts: [String] = []
     var persist: (([String: SyncEntry]) throws -> Void)?
     var shouldStop: (() -> Bool)?
+    /// The trees of both folders the last run kept, for the providers' change feeds; each run leaves the newer ones.
+    var firstState: RemoteTreeState?, secondState: RemoteTreeState?
+    var fullWalkInterval = RemoteFeed.fullWalkInterval
+    /// Whether either tree of this run came from a change feed rather than a walk.
+    private(set) var usedChanges = false
 
     init(first: CloudAPI, firstRoot: String, second: CloudAPI, secondRoot: String, scratch: URL, baseline: [String: SyncEntry]) {
         self.first = first; self.firstRoot = firstRoot; self.second = second; self.secondRoot = secondRoot
@@ -32,9 +37,11 @@ final class CloudPairEngine {
                       : FileStamp(size: file.size ?? 0, modified: file.modified ?? .distantPast)
     }
 
-    private func snapshots() async throws -> (RemoteTree.Snapshot, RemoteTree.Snapshot) {
-        (try await RemoteTree.snapshot(first, root: firstRoot, exclusions: exclusions),
-         try await RemoteTree.snapshot(second, root: secondRoot, exclusions: exclusions))
+    private func snapshots(forceWalk: Bool = false) async throws -> (RemoteTree.Snapshot, RemoteTree.Snapshot) {
+        let a = try await RemoteFeed.tree(first, root: firstRoot, exclusions: exclusions, state: firstState, maxAge: fullWalkInterval, forceWalk: forceWalk)
+        let b = try await RemoteFeed.tree(second, root: secondRoot, exclusions: exclusions, state: secondState, maxAge: fullWalkInterval, forceWalk: forceWalk)
+        firstState = a.state; secondState = b.state; usedChanges = a.fromChanges || b.fromChanges
+        return (a.snapshot, b.snapshot)
     }
     /// Same bytes on both sides by the two listed checksums, where both list one in the same algorithm.
     private func contents(_ a: [String: CloudFile], _ b: [String: CloudFile]) -> ContentComparison.Result {
@@ -62,9 +69,18 @@ final class CloudPairEngine {
     func run() async throws -> SyncReport {
         report = SyncReport(); resolvedConflicts = []; unresolvedConflicts = []
         var (a, b) = try await snapshots()
-        let local = a.files.mapValues(Self.stamp)
-        let plan = try TwoWayPlanner.plan(local: local, remote: b.files, baseline: baseline, allowMassDeletion: allowMassDeletion,
-                                          exclusions: exclusions, contents: contents(a.files, b.files))
+        var local = a.files.mapValues(Self.stamp)
+        // A deletion is only ever decided on full listings of both folders: a plan from a feed that deletes anything,
+        // or that the brake would refuse, is made again from walks.
+        var planned = usedChanges ? (try? TwoWayPlanner.plan(local: local, remote: b.files, baseline: baseline, allowMassDeletion: allowMassDeletion,
+                                                             exclusions: exclusions, contents: contents(a.files, b.files))) : nil
+        if planned?.contains(where: \.deletes) == true { planned = nil }
+        if planned == nil, usedChanges {
+            (a, b) = try await snapshots(forceWalk: true)
+            local = a.files.mapValues(Self.stamp)
+        }
+        let plan = try planned ?? TwoWayPlanner.plan(local: local, remote: b.files, baseline: baseline, allowMassDeletion: allowMassDeletion,
+                                                     exclusions: exclusions, contents: contents(a.files, b.files))
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         var touched: Set<String> = []
@@ -126,6 +142,8 @@ final class CloudPairEngine {
         // run sees them unchanged.
         if !touched.isEmpty {
             (a, b) = try await snapshots()
+            // A feed that has not caught up with a copy yet would leave its date unknown: walks then.
+            if usedChanges, touched.contains(where: { a.files[$0] == nil || b.files[$0] == nil }) { (a, b) = try await snapshots(forceWalk: true) }
             for path in touched {
                 guard let x = a.files[path], let y = b.files[path] else { continue }
                 baseline[path] = SyncEntry(local: Self.stamp(x), remoteID: y.id, remoteSize: y.size, remoteModified: y.modified, isFolder: false)
@@ -188,8 +206,19 @@ extension MirrorManager {
         guard let mirror = mirrors.first(where: { $0.id == id }) else { return }
         pending.remove(id); running.insert(id)
         defer { running.remove(id) }
+        let kept = (first: await remoteTree(id, side: "first"), second: await remoteTree(id, side: "second"))
+        var started: CloudPairEngine?
+        // However the run ends, the trees it got are kept: they describe the clouds at their cursors, not the run.
+        defer {
+            if let started {
+                keepRemoteTree(started.firstState, side: "first", for: id)
+                keepRemoteTree(started.secondState, side: "second", for: id)
+            }
+        }
         do {
             let engine = try makePairEngine(mirror)
+            engine.firstState = kept.first; engine.secondState = kept.second; engine.fullWalkInterval = fullWalkInterval
+            started = engine
             engine.shouldStop = { [weak self] in self?.shouldStopRun(id) ?? true }
             engine.allowMassDeletion = massDeletionAllowed.remove(id) != nil
             engine.persist = { [weak self] baseline in

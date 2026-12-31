@@ -40,6 +40,7 @@ final class ProviderCommonTests: XCTestCase {
         let config = StubProtocol.configuration()
         let account = Account(id: "dropbox:1", cloud: .dropbox, name: "Ana", email: "ana@ejemplo.com", clientID: "c", clientSecret: nil)
         let api = CloudAPI(account: account, session: URLSession(configuration: config), credentials: store)
+        (api.provider as! DropboxProvider).simpleUploadLimit = 0
         let stamp = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let receipt = try await api.resumableUpload(local: file, parent: "/", name: "x", replacing: nil,
                                                     checkpoint: UploadCheckpoint(total: 1024, modified: stamp), save: { _ in }, progress: { _, _ in })
@@ -59,7 +60,9 @@ final class ProviderCommonTests: XCTestCase {
         XCTAssertTrue(Cloud.s3.capabilities.temporaryLinks)
         XCTAssertEqual(Cloud.ftp.capabilities.sessionLimit, 1)
         XCTAssertNil(Cloud.google.capabilities.sessionLimit)
-        XCTAssertFalse(Cloud.box.capabilities.recents)
+        XCTAssertTrue(Cloud.box.capabilities.recents, "Box lists /recent_items")
+        XCTAssertFalse(Cloud.dropbox.capabilities.recents, "Dropbox's public API has no recents")
+        XCTAssertTrue(Cloud.dropbox.capabilities.sharedWithMe)
         XCTAssertTrue(Cloud.microsoft.capabilities.sharedWithMe)
         XCTAssertEqual(Cloud.box.rootAlias, "0")
         XCTAssertEqual(Cloud.dropbox.rootAlias, "")

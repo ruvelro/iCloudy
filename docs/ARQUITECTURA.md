@@ -20,19 +20,19 @@ Un único paquete SwiftPM sin dependencias externas (`Package.swift`, `swift-too
 
 | Carpeta | Contenido |
 |---|---|
-| `App/` | `AppModel`, el delegado, la escena SwiftUI y `AppEnvironment` (si el proceso es la batería de pruebas). |
-| `Accounts/` | `AccountDirectory`, `O2SessionKeeper`, el registro de clientes, las cuotas y las extensiones de `AppModel` para conectar y desconectar. |
+| `App/` | `AppModel`, el delegado, la escena SwiftUI, `AppEnvironment` (si el proceso es la batería de pruebas), `Onboarding` (cuándo se ve la bienvenida y las sugerencias tras la primera cuenta) y `AppLock` («Bloquear iCloudy»: la máquina de estados, LocalAuthentication y las notificaciones del sistema). |
+| `Accounts/` | `AccountDirectory`, `O2SessionKeeper`, el registro de clientes, las cuotas, las extensiones de `AppModel` para conectar y desconectar, y la importación de rclone (`RcloneConfig`, `RcloneImport`), que conecta por las mismas funciones de inicio de sesión que los formularios (`…Authentication.prepare`/`account`). |
 | `Explorer/` | Pestañas, paneles, navegación, operaciones de archivo, deshacer, versiones, sin conexión y `ExplorerPresentation`. |
 | `Transfers/` | `TransferQueue`, `TransferWalker`, el planificador, los reflejos (`MirrorManager`, `TwoWaySync`), el historial, la recuperación y la verificación. |
-| `Persistence/` | `LocalStore`, `StoreWriter`, `StoreEnvelope`, el Llavero (`KeychainStorage`/`Vault`), favoritos, copias locales y sin conexión, caché de listados. |
+| `Persistence/` | `LocalStore`, `StoreWriter`, `StoreEnvelope`, el Llavero (`KeychainStorage`/`Vault`), favoritos, copias locales y sin conexión, caché de listados, y la exportación de la configuración (`ConfigurationArchive`, ver [IMPORTAR.md](IMPORTAR.md)). |
 | `Providers/` | El protocolo `CloudProvider`, la fábrica, la tabla de presets de servidores (`ServerPresets.swift`) y un subdirectorio por proveedor (Google, OneDrive, Dropbox, Box, WebDAV, FTP, SFTP, volumen —con iCloud Drive como sabor—, Mega, O2, pCloud, S3, Azure). |
-| `Networking/` | `CloudSession` (la clase base de los proveedores: token, reintentos, descargas HTTP), errores de servicio, sockets y TLS. |
+| `Networking/` | `CloudSession` (la clase base de los proveedores: token, reintentos, descargas HTTP), las descargas y lecturas por rangos que se reanudan (`RangedDownload`), errores de servicio, sockets y TLS. |
 | `Authentication/` | OAuth con PKCE y bucle local, configuración de clientes, renovación de tokens. |
 | `Models/` | Tipos de valor: `Account`, `Cloud` y `CloudCapabilities`, `CloudFile`, `Transfer`, `CloudError`… |
 | `Encryption/` | Bóvedas Cryptomator: criptografía propia (AES-SIV, scrypt…), el proveedor que cifra sobre otro y sus vistas. |
 | `Demo/` | `DemoStore` (archivos simulados en una carpeta local) y `DemoProvider`. |
 | `Compare/`, `Search/`, `Preview/`, `Integration/`, `Diagnostics/`, `FileProvider/`, `Utilities/` | Comparar carpetas y duplicados; búsqueda global y guardada; vista previa y miniaturas; Spotlight, menú, Atajos, notificaciones, el aviso de versiones nuevas (`UpdateChecker`, ver [DISTRIBUCION.md](DISTRIBUCION.md)); registro de diagnóstico; el lado de la app del File Provider; utilidades. |
-| `Views/` | Las vistas SwiftUI, agrupadas por área. |
+| `Views/` | Las vistas SwiftUI, agrupadas por área. `Views/Welcome` es la bienvenida sin cuentas; `LockGate` y `LockView` (`Views/Shared`) sustituyen el contenido de cada ventana mientras iCloudy está bloqueado. |
 
 `CloudAPI.swift` y sus extensiones, en la raíz, son la fachada que la app usa para hablar con un proveedor.
 
@@ -63,6 +63,10 @@ Observación: `TransferQueue`, `OfflineStore`, `LocalCopyIndex`, `StorageQuotaCo
 con transiciones de estado: el explorador (insignias, menús) lo lee para no redibujarse con cada bloque transferido;
 el panel de transferencias lee `items` y sí se redibuja con el progreso. Quedan en `ObservableObject` el historial,
 las copias de OneDrive, la búsqueda global, la vista previa, la conectividad, las bóvedas y `CompareCenter`.
+
+Lo que llega de fuera de la ventana (Atajos, AppleScript, Servicios, el Dock) pasa por `ColdStart.model()`, que espera
+a las cuentas y rechaza con `AppLockError.locked` mientras iCloudy está bloqueado; los enlaces y la línea de órdenes,
+que contestan por su cuenta, lo comprueban en `AppModel.handle(_:)` y `CLIBridge.handle`.
 
 Para abrir un lugar por su ruta (Ir a la carpeta, la barra de ruta, y lo que llegue por URL o por Atajos) la entrada
 es `AppModel.open(path:in:tab:)`, que recorre la ruta como `FileShortcuts.resolve(path:in:)` y, si acaba en un
@@ -122,6 +126,9 @@ pruebas lo desvían con `LocalStore.directoryOverride`). Lo secreto (cuentas y c
 - **Reflejos**: un archivo por reflejo y un `index.json` con el orden, en la carpeta `mirrors/`. El antiguo
   `mirrors.json` se migra una vez y se conserva como `mirrors.json.migrated`. Una sincronización bidireccional
   actualiza la línea base en memoria tras cada paso y la escribe cada dos segundos y al terminar, pausar o salir.
+  El árbol remoto que guarda cada reflejo para los cambios de su proveedor (`RemoteTreeState`) va aparte, en
+  `mirrors/feeds/<id>.json`, porque es solo una caché: perderlo cuesta un recorrido. No se guarda por encima de
+  100 000 elementos, y se borra con el reflejo, al cambiar sus exclusiones y al reasignar ids de la cuenta.
 
 ## Transferencias
 
@@ -147,7 +154,7 @@ y los de las cuentas a las que sube y de las que baja, y espera al más lento.
 | Modo | Cómo corre |
 |---|---|
 | `upload` | FSEvents → escaneo → `MirrorPlanner.oneWayPlan` → un trabajo de subida de la cola con lo intacto ya marcado. |
-| `download` | Sondeo de la nube → `RemoteTree.snapshot` → `DownloadMirrorPlanner` contra una línea base → un trabajo de descarga de la cola (`contentsOnly`); la línea base absorbe lo completado al terminar o fallar. |
+| `download` | Sondeo de la nube → `RemoteFeed.tree` → `DownloadMirrorPlanner` contra una línea base → un trabajo de descarga de la cola (`contentsOnly`); la línea base absorbe lo completado al terminar o fallar. |
 | `twoWay` | `TwoWaySyncEngine` sobre `TwoWayPlanner`, fuera de la cola pero por sus cubos de velocidad. |
 | `cloudPair` | `CloudPairEngine`: el mismo `TwoWayPlanner`, con la primera carpeta como lado «local»; cada archivo pasa por la carpeta temporal de la cola. Experimental. |
 
@@ -155,6 +162,14 @@ y los de las cuentas a las que sube y de las que baja, y espera al más lento.
 puso el reflejo, tras el freno de `ExactMirrorPlanner.checkMassDeletion`), la comparación por suma
 (`ContentComparison`), la verificación periódica, no repetir lo idéntico y la programación (`SyncSchedule`). Lo
 programado espera mientras la cola está retenida (`currentHold`) y arranca cuando se libera.
+
+Los tres modos que leen la nube la obtienen de `RemoteFeed.tree` (`Transfers/RemoteChanges.swift`): con un árbol
+guardado y un proveedor que informa de sus cambios (`CloudProvider.changeFeedScope`, `changeCursor(root:)`,
+`changes(since:root:)`, en `Providers/CloudProvider+Changes.swift` y un `+Changes.swift` por proveedor: Google Drive,
+OneDrive, Dropbox, Box y la demo), aplica los cambios a ese árbol (`RemoteTreeState.apply`); si no, o ante cualquier
+duda, recorre la carpeta con `RemoteTree.snapshot` y guarda el resultado con el cursor tomado antes de empezar. Los
+planificadores no cambian: reciben el mismo árbol que daría un recorrido. El sondeo de cinco minutos pasa por
+`MirrorManager.pollRemote`, que pregunta solo por los cambios y no planifica si ninguno cae dentro del reflejo.
 
 ### Trabajos guardados
 

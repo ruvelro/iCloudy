@@ -73,6 +73,7 @@ struct ExplorerView: View {
         .sheet(item: sheets.publicLinkManager) { request in PublicLinksView(model: model, request: request) }
         .sheet(item: sheets.linkInventory) { account in LinkInventoryView(model: model, account: account) }
         .sheet(item: sheets.versionHistory) { request in VersionsView(model: model, request: request) }
+        .sheet(item: sheets.configTransfer) { kind in ConfigTransferView(model: model, kind: kind) }
         .sheet(item: Binding(get: { model.queue.conflict }, set: { _ in })) { request in
             ConflictView(queue: model.queue, request: request)
         }

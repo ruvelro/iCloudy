@@ -27,6 +27,8 @@ final class FakeSSHServer: @unchecked Sendable {
         var rekeyWithData = 0
         var sftp = false
         var posixRename = true
+        /// Announce and implement OpenSSH's `copy-data`, the server-side copy between two open handles.
+        var copyData = false
         /// The SFTP WRITE that fails, counting from one, or nil.
         var failingWrite: Int?
     }
@@ -313,7 +315,11 @@ final class FakeSSHServer: @unchecked Sendable {
                 buffer = Data(buffer.dropFirst(4 + length))
                 let type = try request.byte()
                 if type == SFTPClient.Packet.initialize {
-                    reply(SFTPClient.Packet.version) { $0.uint32(3); if self.script.posixRename { $0.string("posix-rename@openssh.com"); $0.string("1") } }
+                    reply(SFTPClient.Packet.version) {
+                        $0.uint32(3)
+                        if self.script.posixRename { $0.string("posix-rename@openssh.com"); $0.string("1") }
+                        if self.script.copyData { $0.string("copy-data"); $0.string("1") }
+                    }
                     continue
                 }
                 let id = try request.uint32()
@@ -342,6 +348,8 @@ final class FakeSSHServer: @unchecked Sendable {
                     let flags = (try? request.uint32()) ?? 0x10
                     note("sftp:open " + path)
                     // READ alone opens what is there; TRUNC empties it; WRITE without TRUNC keeps it, to continue.
+                    // EXCL refuses a file that is already there, as open(2) with O_EXCL does.
+                    if flags & 0x20 != 0, files[path] != nil { status(id, 4); continue }
                     if flags & 0x2 != 0, flags & 0x10 != 0 || files[path] == nil { files[path] = Data() }
                     else if flags & 0x2 == 0, files[path] == nil { status(id, 2); continue }
                     reply(SFTPClient.Packet.handle) { $0.uint32(id); $0.string("f:" + path) }
@@ -380,6 +388,20 @@ final class FakeSSHServer: @unchecked Sendable {
                     status(id, 0)
                 case SFTPClient.Packet.extended:
                     let name = try request.text()
+                    if name == "copy-data", script.copyData {
+                        // read handle, read offset, length (0 to the end), write handle, write offset
+                        let source = String(try request.text().dropFirst(2)), from = Int(try request.uint64()), length = Int(try request.uint64())
+                        let target = String(try request.text().dropFirst(2)), at = Int(try request.uint64())
+                        note("sftp:copy-data " + source + " " + target)
+                        guard let contents = files[source], from <= contents.count else { status(id, 2); continue }
+                        let piece = contents.subdata(in: from..<(length == 0 ? contents.count : min(contents.count, from + length)))
+                        var written = files[target] ?? Data()
+                        if written.count < at + piece.count { written += Data(count: at + piece.count - written.count) }
+                        written.replaceSubrange(at..<at + piece.count, with: piece)
+                        files[target] = written
+                        status(id, 0)
+                        continue
+                    }
                     guard name == "posix-rename@openssh.com" else { status(id, 8); continue }
                     let from = try request.text(), to = try request.text()
                     note("sftp:posix-rename " + from + " " + to)

@@ -6,12 +6,14 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
+            AppLockSettings(lock: model.appLock).tabItem { Label("Bloqueo", systemImage: "lock") }
             TransferSettings(model: model).tabItem { Label("Transferencias", systemImage: "arrow.up.arrow.down") }
             StorageSettings(model: model).tabItem { Label("Almacenamiento", systemImage: "internaldrive") }
             OfflineSettingsView(model: model, store: model.offline).tabItem { Label("Sin conexión", systemImage: "arrow.down.circle") }
             SpotlightSettings(model: model).tabItem { Label("Spotlight", systemImage: "magnifyingglass") }
             DiagnosticsSettings(model: model).tabItem { Label("Diagnóstico", systemImage: "stethoscope") }
             CryptomatorSettings(model: model, vaults: model.cryptomator).tabItem { Label("Cifrado", systemImage: "lock.shield") }
+            ConfigTransferSettings(model: model).tabItem { Label("Importar y exportar", systemImage: "arrow.left.arrow.right.square") }
             UpdateSettings(checker: .shared).tabItem { Label("Actualizaciones", systemImage: "arrow.down.app") }
         }.frame(width: 540, height: 430)
     }

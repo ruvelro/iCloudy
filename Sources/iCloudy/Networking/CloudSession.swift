@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 class CloudSession {
     let account: Account
     let session: URLSession
-    private let tokenProvider: (() async throws -> String)?
+    /// Set when something else hands out the token (tests, the File Provider); a 401 is then not renewed here.
+    let tokenProvider: (() async throws -> String)?
     let credentials: CredentialStore
     private(set) var invalidated = false
     /// Set once the provider rejects the stored credential. Only reconnecting the account, which replaces this client, clears it.

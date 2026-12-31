@@ -121,4 +121,42 @@ final class SFTPResumeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: b.path), "Another job's partial is not touched")
         XCTAssertTrue(Cloud.sftp.capabilities.resumesDownloads && Cloud.sftp.capabilities.chunkedUploads, "SFTP declares both kinds of resume")
     }
+
+    // MARK: - Copies within the account
+
+    private func file(_ path: String) -> CloudFile {
+        CloudFile(id: path, name: (path as NSString).lastPathComponent, mime: "application/octet-stream", size: nil, modified: nil, webURL: nil, isFolder: false)
+    }
+
+    func testACopyStaysOnTheServerWhenItAnnouncesCopyData() async throws {
+        let (server, api) = try await sftp { $0.copyData = true }
+        let data = payload(blocks: 3)
+        server.files = ["/base/a.bin": data]
+        try await api.copy(file: file("/base/a.bin"), to: "/base/copias")
+        XCTAssertEqual(server.files["/base/copias/a.bin"], data)
+        XCTAssertEqual(server.files["/base/a.bin"], data, "The original stays")
+        XCTAssertTrue(server.events.contains("sftp:copy-data /base/a.bin /base/copias/a.bin"), "\(server.events)")
+        XCTAssertFalse(server.events.contains { $0.hasPrefix("sftp:read") }, "No byte came down to this Mac")
+    }
+
+    func testWithoutCopyDataTheCopyGoesThroughThisMacUnderAHiddenName() async throws {
+        let (server, api) = try await sftp()
+        let data = payload(blocks: 2)
+        server.files = ["/base/a.bin": data]
+        try await api.copy(file: file("/base/a.bin"), to: "/base/copias")
+        XCTAssertEqual(server.files["/base/copias/a.bin"], data)
+        XCTAssertFalse(server.events.contains { $0.hasPrefix("sftp:copy-data") })
+        XCTAssertTrue(server.events.contains("sftp:open /base/copias/.a.bin.icloudy-part"), "\(server.events)")
+        XCTAssertNil(server.files["/base/copias/.a.bin.icloudy-part"], "The hidden name took the target's")
+    }
+
+    func testACopyNeverReplacesWhatTheDestinationHolds() async throws {
+        let (server, api) = try await sftp { $0.copyData = true }
+        server.files = ["/base/a.bin": Data("nuevo".utf8), "/base/copias/a.bin": Data("viejo".utf8)]
+        do {
+            try await api.copy(file: file("/base/a.bin"), to: "/base/copias")
+            XCTFail("An existing target is a conflict")
+        } catch { XCTAssertEqual(CloudError.kind(of: error), .conflict, "\(error)") }
+        XCTAssertEqual(server.files["/base/copias/a.bin"], Data("viejo".utf8))
+    }
 }

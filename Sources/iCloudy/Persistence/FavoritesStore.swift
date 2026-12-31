@@ -41,6 +41,18 @@ final class FavoritesStore {
         save()
     }
 
+    /// Favourites from an imported configuration, after the ones here. One already starred stays as it is. Returns
+    /// how many were added.
+    @discardableResult
+    func adopt(_ incoming: [Favorite]) -> Int {
+        var seen = keys
+        let fresh = incoming.filter { seen.insert($0.id).inserted }
+        guard !fresh.isEmpty else { return 0 }
+        items.append(contentsOf: fresh)
+        save()
+        return fresh.count
+    }
+
     /// Drags a favourite to where another one is, the way the clouds and the tabs are reordered.
     func move(_ id: Favorite.ID, to target: Favorite.ID) {
         guard id != target, let from = items.firstIndex(where: { $0.id == id }),

@@ -267,6 +267,33 @@ actor SFTPClient {
             try await self.status(try await self.request(Packet.rename) { $0.string(temporary); $0.string(path) })
         } }
     }
+    /// Whether the server copies files by itself: OpenSSH's `copy-data`, announced by its sftp-server since 9.0.
+    func copiesOnServer() async throws -> Bool {
+        try await exclusive { try await self.withSession { await self.supports("copy-data") } }
+    }
+    /// Copies `source` into a new file at `target` without the bytes crossing the network: both are opened and the
+    /// server is asked to copy from one handle to the other, from offset 0 to the end (length 0). The target is
+    /// opened with EXCL, so an existing file is refused rather than overwritten, and a failed copy removes it again.
+    func copy(_ source: String, to target: String) async throws {
+        try await exclusive { try await self.withSession {
+            let reader = try await self.handle(try await self.request(Packet.open) { $0.string(source); $0.uint32(0x1); $0.uint32(0) })
+            let writer: Data
+            // WRITE | CREAT | EXCL
+            do { writer = try await self.handle(try await self.request(Packet.open) { $0.string(target); $0.uint32(0x2 | 0x8 | 0x20); $0.uint32(0) }) }
+            catch { try? await self.closeHandle(reader); throw error }
+            do {
+                try await self.status(try await self.request(Packet.extended) {
+                    $0.string("copy-data"); $0.string(reader); $0.uint64(0); $0.uint64(0); $0.string(writer); $0.uint64(0)
+                })
+            } catch {
+                try? await self.closeHandle(reader); try? await self.closeHandle(writer)
+                try? await self.status(try await self.request(Packet.remove) { $0.string(target) })
+                throw error
+            }
+            try await self.closeHandle(reader)
+            try await self.closeHandle(writer)
+        } }
+    }
     /// Free and total bytes of the file system under `path`, when the server implements OpenSSH's extension.
     func statvfs(_ path: String) async throws -> (total: Int64, free: Int64)? {
         try await exclusive { try await self.withSession {
@@ -300,6 +327,56 @@ actor SFTPClient {
             catch { try? await self.closeHandle(handle); throw error }
             try await self.closeHandle(handle)
         } }
+    }
+    /// Up to `length` bytes from `offset`, fewer when the file ends first, with the same pipelined reads as a
+    /// download. For the media player, which asks for one stretch at a time.
+    func read(_ path: String, at offset: Int64, length: Int) async throws -> Data {
+        try await exclusive { try await self.withSession {
+            let handle = try await self.handle(try await self.request(Packet.open) { $0.string(path); $0.uint32(1); $0.uint32(0) })
+            do {
+                let data = try await self.readStretch(handle, at: offset, length: length)
+                try await self.closeHandle(handle)
+                return data
+            } catch { try? await self.closeHandle(handle); throw error }
+        } }
+    }
+    private func readStretch(_ handle: Data, at start: Int64, length: Int) async throws -> Data {
+        var data = Data()
+        var next = UInt64(max(0, start))
+        let end = next + UInt64(length)
+        var outstanding: [UInt32] = []
+        var finished = false
+        while true {
+            // Keep `inFlight` reads out until the stretch has been asked for whole.
+            while !finished, outstanding.count < Self.inFlight, next < end {
+                let size = UInt32(min(UInt64(Self.blockSize), end - next))
+                let at = next
+                outstanding.append(try await request(Packet.read) { $0.string(handle); $0.uint64(at); $0.uint32(size) })
+                next += UInt64(size)
+            }
+            guard !outstanding.isEmpty else { break }
+            try Task.checkCancellation()
+            var answer = try await self.response(outstanding.removeFirst())
+            if answer.type == Packet.status {
+                let code = try answer.reader.uint32()
+                guard code == 1 else { throw Refusal(code: code, message: (try? answer.reader.text()) ?? "") }
+                finished = true
+                continue
+            }
+            guard answer.type == Packet.data else { throw SSHReader.Malformed() }
+            let chunk = try answer.reader.string()
+            if chunk.isEmpty || finished { finished = true; continue }
+            data.append(chunk)
+            // A short read before the end: the requests already out point past the gap, so they are drained and the
+            // rest is asked for again from where this one stopped.
+            let reached = UInt64(max(0, start)) + UInt64(data.count)
+            if reached < next, chunk.count < Self.blockSize {
+                for id in outstanding { _ = try? await self.response(id) }
+                outstanding.removeAll()
+                next = reached
+            }
+        }
+        return data
     }
     private func readFile(_ handle: Data, to destination: URL, from start: Int64, keepPartial: Bool, maxBytes: Int64?,
                           progress: @Sendable @escaping (Int64) -> Void) async throws {

@@ -201,7 +201,7 @@ final class SFTPTests: XCTestCase {
     @MainActor func testTheSFTPCloudDeclaresWhatSSHGivesAndWhatItDoesNot() throws {
         let capabilities = Cloud.sftp.capabilities
         XCTAssertTrue(capabilities.quota, "OpenSSH informa del espacio con statvfs")
-        XCTAssertFalse(capabilities.copy); XCTAssertTrue(capabilities.search, "iCloudy recorre el árbol"); XCTAssertFalse(capabilities.reversibleTrash)
+        XCTAssertTrue(capabilities.copy, "copy-data, o a través del Mac"); XCTAssertTrue(capabilities.copiesFolders); XCTAssertTrue(capabilities.search, "iCloudy recorre el árbol"); XCTAssertFalse(capabilities.reversibleTrash)
         XCTAssertFalse(capabilities.permanentDelete, "Borrar ya es definitivo")
         XCTAssertTrue(Cloud.sftp.isSelfHosted); XCTAssertTrue(Cloud.sftp.usesPasswordLogin)
         let endpoint = try SFTPProvider.sftpEndpoint("sftp://nas.local/volume1/ana/")

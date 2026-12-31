@@ -2,7 +2,9 @@ import Foundation
 import CryptoKit
 import Darwin
 
-/// A download that a provider can carry on from where it stopped, by offset, instead of starting over (SFTP today).
+/// A download that a provider can carry on from where it stopped, by offset, instead of starting over: SFTP reads at
+/// an offset, the HTTP providers ask for `Range: bytes=<held>-` (`CloudSession.downloadResuming`), and S3 and Azure
+/// carry on their own ranged pieces from the partial.
 ///
 /// The queue downloads beside the destination under a name tied to the job and the item, so the next attempt of the
 /// same job finds the bytes already there. The partial file carries, in an extended attribute, what it is a copy of:
@@ -13,6 +15,8 @@ import Darwin
 enum ResumableDownload {
     static let prefix = ".icloudy-resume-"
     private static let attribute = "dev.icloudy.download-source"
+    /// The ETag or Last-Modified the server gave the bytes, sent back as `If-Range` (or `If-Match`) when resuming.
+    private static let validatorAttribute = "dev.icloudy.download-validator"
 
     /// The partial's name for `key` of job `job`, stable across attempts and short enough for any file system.
     static func partialName(job: UUID, key: String) -> String {
@@ -40,6 +44,7 @@ enum ResumableDownload {
                 offset = info.st_size
             } else {
                 guard truncate(url.path, 0) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                _ = removexattr(url.path, validatorAttribute, XATTR_NOFOLLOW)
             }
         } else {
             let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -50,18 +55,27 @@ enum ResumableDownload {
         return offset
     }
 
-    static func read(_ url: URL) -> String? {
-        let size = getxattr(url.path, attribute, nil, 0, 0, XATTR_NOFOLLOW)
+    static func read(_ url: URL) -> String? { read(attribute, of: url) }
+    /// The validator kept with the partial, nil before the server named one or once the partial started over.
+    static func validator(of url: URL) -> String? { read(validatorAttribute, of: url) }
+    static func setValidator(_ value: String, of url: URL) { write(value, to: url, name: validatorAttribute) }
+    /// Takes the bookkeeping off a partial that became the downloaded file, so it does not travel with it.
+    static func finish(_ url: URL) {
+        _ = removexattr(url.path, attribute, XATTR_NOFOLLOW)
+        _ = removexattr(url.path, validatorAttribute, XATTR_NOFOLLOW)
+    }
+    private static func read(_ name: String, of url: URL) -> String? {
+        let size = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
         guard size > 0, size < 4096 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard getxattr(url.path, attribute, &buffer, size, 0, XATTR_NOFOLLOW) == size else { return nil }
+        guard getxattr(url.path, name, &buffer, size, 0, XATTR_NOFOLLOW) == size else { return nil }
         return String(decoding: buffer, as: UTF8.self)
     }
     /// A file system without extended attributes (some SMB shares) cannot vouch for a partial: it will not be
     /// resumed, which is what the stamp is for, but the download itself goes on.
-    private static func write(_ value: String, to url: URL) {
+    private static func write(_ value: String, to url: URL, name: String = attribute) {
         let bytes = Array(value.utf8)
-        _ = setxattr(url.path, attribute, bytes, bytes.count, 0, XATTR_NOFOLLOW)
+        _ = setxattr(url.path, name, bytes, bytes.count, 0, XATTR_NOFOLLOW)
     }
 
     /// Removes every partial a cancelled job left in `folder` and below. Best effort and bounded: a job's partials

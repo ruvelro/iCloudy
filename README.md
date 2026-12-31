@@ -45,7 +45,7 @@ terceros**. Tampoco sincroniza tu disco entero a tus espaldas: solo se descarga 
 | **OneDrive** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | SHA-256 / SHA-1 | Estable |
 | **Dropbox** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | `content_hash` | Estable |
 | **Box** | OAuth + PKCE | ✅ | ✅ | ✅ | ✅⁵ | SHA-1 | Estable |
-| **WebDAV** | Usuario y contraseña | ✅⁸ | ✅¹ | ✅¹ | ✅⁹ | — | Estable |
+| **WebDAV** | Usuario y contraseña | ✅¹⁴ | ✅¹ | ✅¹ | ✅⁹ | — | Estable |
 | **Volúmenes y carpetas** | Carpeta del Mac | ✅ | — | — | ✅² | — | Estable |
 | **SFTP** | Contraseña o clave SSH | ✅⁸ | — | — | — | — | Estable |
 | **FTP / FTPS** | Usuario y contraseña | ✅⁸ | — | — | — | — | Estable |
@@ -72,6 +72,7 @@ terceros**. Tampoco sincroniza tu disco entero a tus espaldas: solo se descarga 
 <br>¹¹ Hetzner Storage Box (SFTP y WebDAV), Koofr, Yandex Disk, kDrive, HiDrive, Fastmail Files, Seafile, ownCloud Infinite Scale y Nextcloud (con inicio de sesión en el navegador), más Storj e iDrive e2 en S3: dirección, puerto y ruta ya puestos sobre los proveedores WebDAV, SFTP y S3. Azure, en su [guía](docs/AZURE.md).
 <br>¹² En Telegram no se borra nunca un mensaje: la papelera deja de listar el archivo y sus trozos siguen en el canal, a la vista desde la app de Telegram.
 <br>¹³ Telegram no informa de ninguna suma. La huella es la que calcula iCloudy sobre los bytes que envía, y la descarga se comprueba contra ella.
+<br>¹⁴ En el servidor, con `SEARCH` (DASL), en Nextcloud y en los servidores WebDAV que lo anuncian: una sola petición en lugar de recorrer las carpetas. Si el servidor la rechaza (ownCloud, por ejemplo), iCloudy recorre las carpetas como en ⁸.
 </sub>
 
 **SFTP** cubre cualquier servidor SSH y la mayoría de NAS, cifrado y con la clave del servidor comprobada en cada sesión. **WebDAV** cubre Nextcloud, ownCloud, Synology y casi cualquier NAS. **Volúmenes** cubre SMB, AFP, NFS, discos
@@ -114,7 +115,8 @@ una estrella.
 
 Vista previa con la barra espaciadora: PDF, imágenes, texto y código, audio, vídeo, documentos de Office e iWork vía
 Quick Look, y Google Docs, Sheets y Slides exportados al vuelo. Todo en solo lectura, con descarga temporal
-cancelable y limpieza al cerrar.
+cancelable y limpieza al cerrar. El audio y el vídeo de Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV, pCloud y
+SFTP empiezan a sonar sin esperar a la descarga: se leen por partes mientras se reproducen, sin copia en el Mac.
 
 ### 🗂️ Y además
 
@@ -129,6 +131,8 @@ cancelable y limpieza al cerrar.
 | **Integrado en macOS** | Icono en la barra de menús, «Subir a iCloudy» en el menú Servicios, soltar en el Dock, Spotlight y Atajos (también desde Automator, con «Ejecutar atajo»). |
 | **Unidades compartidas** | Unidades compartidas de Google y bibliotecas de SharePoint, sin volver a iniciar sesión. |
 | **En dos idiomas** | Castellano e inglés, y añadir otro es soltar un `.lproj`. |
+| **Bienvenida guiada** | Sin ninguna cuenta, la ventana enseña cada tipo de nube agrupado (personales, servidores y NAS, almacenamiento, experimentales), los servidores con la dirección ya puesta y la demo; tras la primera cuenta, tres ideas para seguir. |
+| **Bloquear iCloudy** | Opcional: Touch ID o la contraseña del Mac al abrir, tras un rato sin uso o al bloquear la pantalla. Bloqueada, la ventana y el menú no enseñan archivos ni cuentas y los enlaces, Atajos, AppleScript, Servicios y la línea de órdenes esperan; las transferencias siguen. |
 
 ### 🆕 Nuevo en la 0.6
 
@@ -139,6 +143,7 @@ cancelable y limpieza al cerrar.
 | **Trabajos guardados** | Transferencias con nombre que se repiten desde su ventana, la barra de menús o a una hora: orígenes del Mac o de la nube, un destino, política de conflictos, filtros, no repetir lo que ya está con la misma suma, verificar al terminar y, si se pide, llevar los borrados a la papelera del destino. Cada pasada va a la cola con su informe y su historial. |
 | **Plan e informe** | Antes de una transferencia grande, cuántos archivos y bytes son, el espacio que hace falta y los conflictos que ya existen. Al acabar, un informe archivo por archivo, exportable a CSV o JSON, con «Reintentar solo lo pendiente» y «Verificar lo copiado». |
 | **Descargas verificadas** | Cada descarga se comprueba contra el tamaño y la suma del proveedor (MD5, QuickXorHash, `content_hash`, SHA-1) antes de dejarla en su sitio. Si el archivo cambió mientras bajaba, se vuelve a pedir; si llegó dañado, no queda nada. |
+| **Descargas que se reanudan** | En Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV, pCloud y SFTP, un corte, un error del servidor o una transferencia en pausa siguen desde el último byte recibido, también tras cerrar la app, comprobando que es la misma versión del archivo. La suma se comprueba sobre el archivo entero. |
 | **Disponible sin conexión** | Archivos y carpetas marcados se guardan en el Mac y se mantienen al día, dentro del espacio que elijas. |
 | **Versiones** | Historial de versiones en Drive, OneDrive, Dropbox, Box, Nextcloud, pCloud y S3: ver, descargar, restaurar y borrar. |
 | **Enlaces públicos** | Ver, crear con caducidad o contraseña y revocar enlaces, por elemento o para toda la cuenta. |
@@ -184,6 +189,8 @@ cancelable y limpieza al cerrar.
 | **Más Atajos** | Subir a una ruta, crear carpetas, mover, enviar a la papelera (con confirmación), buscar devolviendo resultados, sincronizar un reflejo y enlaces con caducidad, con frases en castellano e inglés. |
 | **Spotlight completo** | Opcional por cuenta: los nombres de todo el árbol, hasta un límite, además de lo abierto y los favoritos. |
 | **AppleScript** | `list accounts`, `show "Dropbox:/Fotos"` y `search for "factura"`. |
+| **Importar de rclone** | Los remotos WebDAV, SFTP, FTP, S3 y Azure de tu `rclone.conf` pasan a ser cuentas, con sus contraseñas (rclone solo las ofusca); los de Drive, OneDrive, Dropbox, Box y pCloud se conectan con el inicio de sesión de iCloudy, sin reutilizar los tokens de rclone. Revisas cada uno antes de guardar nada — [cómo](docs/IMPORTAR.md). |
+| **Exportar e importar la configuración** | Cuentas, reflejos, trabajos, favoritos, búsquedas y ajustes en un archivo para otro Mac; las contraseñas, solo si lo pides, cifradas con scrypt y AES-256-GCM. Al importar no se pisa nada de lo que ya tienes — [cómo](docs/IMPORTAR.md). |
 
 <br>
 
@@ -230,6 +237,8 @@ que un paquete compilado no se comparte con nadie a quien no le darías también
 - **No se indexan contenidos.** Spotlight recibe el nombre y la ubicación de lo que abres y de tus favoritos, nunca
   lo que hay dentro de los archivos.
 - **Sin telemetría.** Ninguna.
+- **Bloqueo opcional con Touch ID o la contraseña del Mac.** Es un bloqueo de la interfaz, no un cifrado más: lo que
+  hay en el disco y en el Llavero queda como estaba. Ver [SECURITY.md](SECURITY.md).
 
 <br>
 
@@ -287,6 +296,7 @@ que un paquete compilado no se comparte con nadie a quien no le darías también
 | [pCloud](docs/PCLOUD.md) | API, regiones y registro del cliente |
 | [Cifrado](docs/CIFRADO.md) | Bóvedas compatibles con Cryptomator: qué protege y qué no |
 | [Diagnóstico](docs/DIAGNOSTICO.md) | Niveles, qué se oculta y qué se exporta |
+| [Importar y exportar](docs/IMPORTAR.md) | Remotos de rclone y la configuración de iCloudy: qué se lleva y qué no |
 | [Seguridad](SECURITY.md) | Qué criptografía es del sistema, cuál es propia y cómo avisar de un fallo |
 
 <br>

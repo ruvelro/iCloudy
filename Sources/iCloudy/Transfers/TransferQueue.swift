@@ -504,6 +504,10 @@ final class TransferQueue {
         for leaving in items where matches(leaving) && leaving.direction == .transfer {
             Self.removeScratch([leaving.localURL])
         }
+        // A failed or paused download keeps its partials for a retry that, once the job leaves the panel, never comes.
+        for leaving in items where matches(leaving) && leaving.direction == .download && ![.completed, .cancelled].contains(leaving.state) && tasks[leaving.id] == nil {
+            Self.removeResumablePartials(of: leaving)
+        }
         items.removeAll(where: matches)
         do { try persist() } catch { persistenceError = error.localizedDescription }
         stateChanges.send()

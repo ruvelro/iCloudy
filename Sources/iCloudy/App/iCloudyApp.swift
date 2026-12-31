@@ -29,7 +29,9 @@ struct iCloudyApp: App {
         // the user (or a crash) closed stays closed, leaving the app running with nothing on screen. "Nueva ventana"
         // is removed below, so this still behaves as a single-window app over one shared model.
         WindowGroup(id: "explorer") {
-            ExplorerView(model: model)
+            // While locked the window holds the lock instead of the explorer (App/AppLock.swift).
+            LockGate(model: model, compact: false) { ExplorerView(model: model) }
+                .background(ExplorerWindowReader())
                 .frame(minWidth: 900, minHeight: 600)
                 .onAppear { delegate.model = model }
                 .onChange(of: menuBarEnabled) { DockIcon.apply() }
@@ -45,6 +47,8 @@ struct iCloudyApp: App {
         .commands {
             // There is still one window; ⌘T opens a tab in it instead of a second one.
             CommandGroup(replacing: .newItem) {
+              // Nothing in the menus acts on the files, or names them, while iCloudy is locked.
+              Group {
                 Button("Nueva pestaña") { model.newTab() }.keyboardShortcut("t", modifiers: .command)
                 // The Finder's keys: ⇧⌘N for a folder, ⌘D to duplicate, ⌘E to eject.
                 Button("Nueva carpeta") { model.promptName() }.keyboardShortcut("n", modifiers: [.command, .shift])
@@ -61,6 +65,13 @@ struct iCloudyApp: App {
                     .keyboardShortcut(KeyEquivalent.function(5), modifiers: []).disabled(!model.isSplit)
                 Button("Mover al otro panel") { model.sendSelectionToOtherPane(move: true) }
                     .keyboardShortcut(KeyEquivalent.function(6), modifiers: []).disabled(!model.isSplit)
+              }.disabled(model.appLock.isLocked)
+            }
+            CommandGroup(replacing: .importExport) {
+                // Locked, none of them: the sheets would show account names and a configuration could be exported.
+                Button("Importar remotos de rclone…") { model.ui.configTransfer = .rclone }.disabled(model.appLock.isLocked)
+                Button("Importar una configuración…") { model.ui.configTransfer = .importArchive }.disabled(model.appLock.isLocked)
+                Button("Exportar la configuración…") { model.ui.configTransfer = .export }.disabled(model.appLock.isLocked)
             }
             CommandGroup(replacing: .saveItem) {
                 // ⌘W closes a tab while there are others and the window with the last one. Any other window with
@@ -72,6 +83,7 @@ struct iCloudyApp: App {
                 Button("Cerrar ventana") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandGroup(after: .windowArrangement) {
+              Group {
                 Divider()
                 Button("Mostrar la pestaña anterior") { model.cycleTabs(forward: false) }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift]).disabled(model.tabCount < 2)
@@ -84,9 +96,11 @@ struct iCloudyApp: App {
                     }
                     Button("Última pestaña") { model.showTab(number: 9) }.keyboardShortcut("9", modifiers: .command)
                 }
+              }.disabled(model.appLock.isLocked)
             }
             // The Finder's Go menu: places by path, and (below) the recent ones and the favourites.
             CommandMenu("Ir") {
+              Group {
                 Button("Ir a la carpeta…") { model.preview.close(); model.ui.showGoToFolder = true }
                     .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(model.accounts.isEmpty)
                 Button("Escribir la ruta") { model.ui.editingPath = model.workspace.focusedPane }
@@ -94,7 +108,7 @@ struct iCloudyApp: App {
                     .disabled(model.account == nil || model.collection != .files || model.ui.showGlobalSearch)
                 Divider()
                 Menu("Carpetas recientes") {
-                    ForEach(model.recents.items) { recent in
+                    ForEach(model.appLock.isLocked ? [] : model.recents.items) { recent in
                         Button(model.recentTitle(recent)) { model.openRecent(recent) }
                     }
                     if !model.recents.items.isEmpty { Divider() }
@@ -103,13 +117,21 @@ struct iCloudyApp: App {
                 Divider()
                 // ⌃1 to ⌃9 open the first nine favourites, in the order the sidebar shows them.
                 Section("Favoritos") {
-                    ForEach(Array(model.favorites.prefix(9).enumerated()), id: \.element.id) { index, favorite in
+                    ForEach(Array((model.appLock.isLocked ? [] : model.favorites).prefix(9).enumerated()), id: \.element.id) { index, favorite in
                         Button(favorite.file.name) { model.openFavorite(favorite) }
                             .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .control)
                     }
                 }
+              }.disabled(model.appLock.isLocked)
             }
             CommandGroup(after: .appInfo) {
+                if model.appLock.enabled {
+                    Button(model.appLock.isLocked ? "Desbloquear iCloudy…" : "Bloquear iCloudy") {
+                        if model.appLock.isLocked { Task { await model.appLock.unlock() } } else { model.appLock.lock() }
+                    }.keyboardShortcut("l", modifiers: [.command, .control])
+                    Divider()
+                }
+              Group {
                 // ⇧⌘N is the Finder's New Folder now; adding an account moves to ⌥⌘N.
                 Button("Añadir cuenta…") { model.ui.showConnect = true }.keyboardShortcut("n", modifiers: [.command, .option])
                 Button("Subir archivos…") { Task { await model.pickUpload() } }.disabled(!model.canWrite)
@@ -117,8 +139,10 @@ struct iCloudyApp: App {
                 Button("Buscar en todas las nubes") { model.preview.close(); model.ui.showGlobalSearch = true }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("Comparar carpetas…") { model.openComparator() }.disabled(model.accounts.isEmpty)
                 Button("Buscar duplicados…") { model.openDuplicateFinder() }.disabled(model.accounts.isEmpty)
+              }.disabled(model.appLock.isLocked)
             }
             CommandGroup(after: .toolbar) {
+              Group {
                 Button(model.isSplit ? "Cerrar el segundo panel" : "Dividir en dos paneles") { model.toggleSplit() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                 // Quick Look's own shortcut, besides the space bar in the list.
@@ -132,15 +156,16 @@ struct iCloudyApp: App {
                     }
                 }
                 Toggle("Mostrar iCloudy en la barra de menús", isOn: $menuBarEnabled)
+              }.disabled(model.appLock.isLocked)
             }
             UpdateCommands(checker: .shared)
         }
         MenuBarExtra("iCloudy", systemImage: "cloud.fill", isInserted: $menuBarEnabled) {
             MenuBarContent(model: model, queue: model.queue)
         }
-        Settings { SettingsView(model: model) }
+        Settings { LockGate(model: model) { SettingsView(model: model) }.frame(minWidth: 540, minHeight: 430) }
         // Saved transfer jobs, opened from the transfer panel and the menu bar.
-        Window("Trabajos guardados", id: "jobs") { JobsView(model: model) }
+        Window("Trabajos guardados", id: "jobs") { LockGate(model: model) { JobsView(model: model) } }
             .defaultSize(width: 680, height: 460)
         // «Buscar actualizaciones…» and the daily check (Integration/UpdateChecker.swift, docs/DISTRIBUCION.md).
         Window("Actualizaciones", id: UpdateView.windowID) { UpdateView(checker: .shared) }

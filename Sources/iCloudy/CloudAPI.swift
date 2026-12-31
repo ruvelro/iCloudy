@@ -98,6 +98,24 @@ final class CloudAPI {
     func storageQuota() async throws -> StorageQuota {
         return try await provider.storageQuota()
     }
+    /// Bytes `range` of `file`, for the media player of the preview. Asks again for what is missing when a provider
+    /// answers with less than the range before the end of the file, and stops at the end of the file.
+    func read(file: CloudFile, range: Range<Int64>) async throws -> Data {
+        let end = file.size.map { min($0, range.upperBound) } ?? range.upperBound
+        guard range.lowerBound < end else { return Data() }
+        var data = Data()
+        while range.lowerBound + Int64(data.count) < end {
+            try Task.checkCancellation()
+            let more = try await provider.read(file: file, range: (range.lowerBound + Int64(data.count))..<end)
+            if more.isEmpty { break }
+            data.append(more)
+        }
+        return data
+    }
+    /// The change feed mirrors follow instead of walking the tree; see `RemoteFeed`.
+    var changeFeedScope: ChangeFeedScope? { provider.changeFeedScope }
+    func changeCursor(root: String) async throws -> String { try await provider.changeCursor(root: root) }
+    func changes(since cursor: String, root: String) async throws -> ChangePage { try await provider.changes(since: cursor, root: root) }
     /// Every download ends checked against the listed size and, when `checksum` allows it and the provider listed
     /// one, its checksum. A copy that fails the check is deleted before the error reaches the caller.
     @discardableResult

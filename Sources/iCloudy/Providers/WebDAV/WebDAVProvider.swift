@@ -1,9 +1,14 @@
 import Foundation
 
 /// Plain WebDAV, which also covers Nextcloud, ownCloud and most home NAS boxes. Items are addressed by their path
-/// under the configured base URL, and "root" is that base. There is no OAuth, no search and no recycle bin here.
+/// under the configured base URL, and "root" is that base. There is no OAuth and no recycle bin here; search is the
+/// server's own where it has one (`WebDAVProvider+Search.swift`) and a walk of the tree otherwise.
 @MainActor
 final class WebDAVProvider: CloudSession, CloudProvider {
+    /// Whether the server announced DASL searching in its OPTIONS (nil until asked), and whether a SEARCH it was sent
+    /// was refused, after which this session walks the tree instead.
+    var advertisesDASL: Bool?
+    var serverSearchRefused = false
     /// Where Nextcloud's chunked upload starts, and the size of its chunks. Tests make both small.
     var chunkedThreshold = WebDAVProvider.chunkedUploadThreshold
     var chunkOverride: Int64?
@@ -422,8 +427,7 @@ extension WebDAVProvider {
     }
 
     func searchPage(term: String, cursor: String? = nil, filters: SearchFilters = SearchFilters(), referenceDate: Date = Date()) async throws -> SearchPage {
-        // No search of its own: the tree is walked and names are matched here.
-        try await walkSearch(term: term, cursor: cursor)
+        try await webdavSearch(term: term, cursor: cursor)
     }
 
     func folderTrail(id: String) async throws -> [CloudFile] {

@@ -51,6 +51,67 @@ Cryptomator):
   `ICLOUDY_UNIVERSAL=0` o `=1` cambia cualquiera de los dos.
 - **La extensión del Finder lleva la versión de la app**, escrita por `build-app.sh`, en vez de un `0.7.0` fijo.
 
+### Añadido
+
+- **Funciones de los proveedores que iCloudy no usaba.** Cada una con sus pruebas en `ServerSideFeaturesTests` y
+  `SFTPResumeTests`:
+  - **Búsqueda en el servidor en Nextcloud** (`SEARCH` con DASL sobre `/files/{usuario}`, por páginas) y en los
+    servidores WebDAV que anuncian DASL. Si el servidor la rechaza, se recorre el árbol como antes.
+  - **Dropbox: «Compartido conmigo»**, con las carpetas que otros comparten contigo y los archivos recibidos.
+    «Recientes» sigue sin estar: la API pública de Dropbox no tiene esa lista.
+  - **Box: «Recientes»** (`/recent_items`) y **«Compartido conmigo»** (lo que hay en la raíz cuyo propietario es otra
+    persona, donde Box deja cada colaboración aceptada).
+  - **Dropbox sube en una sola llamada** los archivos de hasta 150 MB, con el `content_hash` comprobado por Dropbox y
+    por iCloudy; los mayores siguen yendo por sesión. Reemplazar un archivo que iCloudy acaba de listar es una
+    actualización de esa revisión: si otro dispositivo lo cambió mientras tanto, la transferencia acaba en un
+    conflicto que lo explica en lugar de sobrescribirlo.
+  - **SFTP copia dentro de la cuenta**: en el servidor con `copy-data` (OpenSSH 9.0 o posterior), y a través del Mac,
+    con nombre oculto hasta terminar, donde no lo hay. Antes no copiaba.
+- **Bienvenida guiada.** Sin ninguna cuenta (el primer arranque, o tras desconectar la última), la ventana enseña qué
+  es iCloudy, cada tipo de nube agrupado —nubes personales, servidores y NAS, almacenamiento de objetos y
+  experimentales—, cada uno con su forma de conectar de siempre, los servidores con la dirección ya puesta, la cuenta
+  de demostración y una línea sobre privacidad (sin servidores intermedios). Tras conectar la primera cuenta ofrece tres
+  ideas para seguir: favoritos, reflejos y el icono de la barra de menús.
+- **Bloquear iCloudy con Touch ID o la contraseña del Mac** (Configuración › Bloqueo, apagado por omisión): al abrir,
+  tras 1, 5, 15 o 60 minutos sin uso y al dormir el Mac o bloquear la pantalla. Bloqueada, la ventana muestra el
+  candado en lugar de los archivos, el menú de la barra no enseña cuentas, y los enlaces, la línea de órdenes,
+  AppleScript, Atajos, Servicios, el Dock y Spotlight se rechazan con un aviso claro hasta desbloquear. Las
+  transferencias y los reflejos siguen. Es un bloqueo de la interfaz: el disco y el Llavero no se cifran de nuevo.
+### Añadido: descargas que se reanudan y vídeo que suena mientras llega
+
+- **Las descargas siguen donde se cortaron** en Google Drive, OneDrive, Dropbox, Box, S3, Azure, WebDAV y pCloud,
+  como ya hacía SFTP. Un corte de red, un 5xx o un 429 (con su `Retry-After`) se reintentan dentro de la misma
+  descarga pidiendo solo lo que falta (`Range` con `If-Range` atado a la versión de los bytes que ya hay); si el
+  servidor ignora el rango o el archivo cambió, responde con el archivo entero y se empieza de cero, nunca se cosen
+  dos versiones. En la cola, una descarga en pausa o fallida conserva su parcial y continúa desde él al reanudarla,
+  también tras cerrar y abrir la app; «Limpiar» y cancelar lo borran. El tamaño y la suma se siguen comprobando sobre
+  el archivo completo.
+- **Audio y vídeo en la vista previa sin esperar a la descarga** en esos mismos proveedores y en SFTP: el reproductor
+  pide los trozos que necesita, se leen por rangos con una pequeña lectura anticipada en memoria y no queda copia en
+  el Mac. Cerrar la vista previa o saltar a otro punto cancela las lecturas pendientes. Por encima del límite de
+  consentimiento se sigue preguntando; los demás proveedores, o un archivo que el reproductor no acepta así,
+  descargan el archivo entero como antes.
+- **Los reflejos siguen los cambios de la nube en vez de recorrerla entera.** Con Google Drive, OneDrive, Dropbox y
+  Box, los reflejos de descarga, en ambos sentidos y entre dos nubes guardan el árbol remoto y, en cada pasada y en la
+  consulta de cada cinco minutos, piden solo lo que cambió desde la anterior. Si nada cambió dentro del reflejo, la
+  consulta no planifica ni lista nada. Ante cualquier duda (el proveedor pide empezar de nuevo, un cambio que no se
+  puede situar, más de 24 horas sin un recorrido completo) se recorre como siempre, y un plan que borraría algo se
+  rehace con un recorrido completo antes de tocar nada. Detalles en [DETALLES.md](docs/DETALLES.md).
+- **Importar de rclone.** Configuración → Importar y exportar, el menú Archivo o «Añade tu nube» leen tu
+  `rclone.conf` y muestran cada remoto con lo que se creará, sus avisos y una casilla, sin guardar nada hasta que
+  confirmas. WebDAV (con Nextcloud y tokens), SFTP (contraseña, `key_pem` o `key_file`, y la clave del servidor de
+  `host_keys`), FTP/FTPS, S3 (con su servicio, su región y, con `env_auth`, el perfil de `~/.aws/credentials`) y Azure
+  (clave o `sas_url`) pasan a ser cuentas con sus contraseñas, que rclone solo ofusca. Cada conexión se comprueba como
+  en un inicio de sesión manual, o se guarda sin comprobar si lo eliges. Google Drive, OneDrive, Dropbox, Box y pCloud
+  aparecen como «necesita iniciar sesión» con un botón para el de iCloudy: los tokens de rclone son de su cliente y no
+  se reutilizan. `crypt`, `union`, `alias`, Mega y el resto se saltan con el motivo; un `rclone.conf` cifrado se
+  rechaza explicando cómo descifrarlo. Ver [docs/IMPORTAR.md](docs/IMPORTAR.md).
+- **Exportar e importar la configuración.** Un archivo (`ICLOUDY-CONFIG 1` y JSON) con las cuentas y su aspecto, los
+  reflejos, los trabajos, los favoritos, las búsquedas guardadas y los ajustes; las líneas base de los reflejos y las
+  contraseñas, solo si se piden, estas en una caja AES-256-GCM con clave scrypt atada a las direcciones de las
+  cuentas. Al importar se ve antes qué llega y qué ya está; no se sustituye nada, las cuentas sin secretos llegan
+  pidiendo iniciar sesión y los reflejos cuya carpeta no existe en este Mac llegan en pausa con el motivo.
+
 ### Corregido: formas de perder archivos al sincronizar
 
 Seis fallos que encontró la auditoría del 4 de diciembre, cada uno con su prueba en `SyncDataLossTests`:
