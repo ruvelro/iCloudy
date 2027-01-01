@@ -171,7 +171,7 @@ jobs:
       - name: Build provenance
         # A signed statement, kept by GitHub, that these exact files came from this workflow at this commit:
         # gh attestation verify <file> --repo <owner>/<repo>
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             ${{ env.ZIP }}
